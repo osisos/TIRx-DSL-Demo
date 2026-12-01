@@ -3,6 +3,7 @@
   "configurations": [
     {
       "name": "TileLang C++：4056 布局推导全流程",
+      "preLaunchTask": "TileLang: 构建 4056 布局推导调试符号",
       "type": "cppdbg",
       "request": "launch",
       "program": "/home/kael/miniconda3/envs/tilelang/bin/python",
@@ -39,6 +40,11 @@
           "description": "加载 TVM/TileLang AST 节点打印命令 (ptvm)",
           "text": "source ${workspaceFolder}/.vscode/tvm_gdb.py",
           "ignoreFailures": true
+        },
+        {
+          "description": "首次进入 4056 的归约源布局反推时暂停",
+          "text": "tbreak tvm::tl::TryComputeReduceSrcLayout",
+          "ignoreFailures": false
         },
         {
           "text": "set debuginfod enabled off",

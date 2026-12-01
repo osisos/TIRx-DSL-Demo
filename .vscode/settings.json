@@ -21,6 +21,10 @@
       "source.organizeImports": "explicit"
     }
   },
+  "[cpp]": {
+    "editor.defaultFormatter": "llvm-vs-code-extensions.vscode-clangd",
+    "editor.formatOnSave": true
+  },
   "files.trimTrailingWhitespace": true,
   "files.insertFinalNewline": true,
   "clangd.path": "/home/kael/.local/share/clangd/clangd_23.1.0/bin/clangd",

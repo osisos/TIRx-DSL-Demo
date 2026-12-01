@@ -11,6 +11,10 @@
   ],
   "settings": {
     "python.defaultInterpreterPath": "/home/kael/miniconda3/envs/tilelang/bin/python",
+    "[cpp]": {
+      "editor.defaultFormatter": "llvm-vs-code-extensions.vscode-clangd",
+      "editor.formatOnSave": true
+    },
     "clangd.path": "/home/kael/.local/share/clangd/clangd_23.1.0/bin/clangd",
     "clangd.arguments": [
       "--compile-commands-dir=/home/kael/dev/src/tilelang/build",

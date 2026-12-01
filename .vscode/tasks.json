@@ -64,6 +64,22 @@
         "panel": "shared"
       },
       "problemMatcher": "$gcc"
+    },
+    {
+      "label": "TileLang: 构建 4056 布局推导调试符号",
+      "type": "shell",
+      "command": "/home/kael/miniconda3/envs/tilelang/bin/python",
+      "args": [
+        "${workspaceFolder}/.vscode/tilelang_build_helper.py",
+        "debug-4056"
+      ],
+      "group": "build",
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared",
+        "clear": false
+      },
+      "problemMatcher": "$gcc"
     }
   ]
 }
