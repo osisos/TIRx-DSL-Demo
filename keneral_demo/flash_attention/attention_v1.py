@@ -329,7 +329,7 @@ def flash_attention_v1(M: int, N: int, D: int):
 
         @T.inline
         def Flash_Attention(cta_q_idx):
-            # CTA 的四个 warp 协作搬运到最后一个 query 可见的 K/V 块。
+            # 只加载到本 CTA 最后一行 Q 可见的 K/V。
             kv_len = cta_q_idx + CTA_ROWS
             main_turns = kv_len // K_TILE_N
 
@@ -681,7 +681,7 @@ def flash_attention_v1(M: int, N: int, D: int):
                     for i in T.unroll(4):
                         RES_LOCAL[tile, i] = T.float32(0.0)
 
-                # m16n8k16 的 A 片段，每个 lane 持有 2 行、每行 4 个元素。
+                # 每个 lane 从 Q 的两行各取 4 个元素。
                 for tile in T.unroll(Q_TILES):
                     for i in T.unroll(8):
                         row = warp_row + lane_id // 4 + (i // 2 % 2) * 8
