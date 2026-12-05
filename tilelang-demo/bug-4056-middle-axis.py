@@ -27,5 +27,16 @@ if __name__ == "__main__":
     with Target({"kind": "cuda", "arch": "sm_89"}) as target:
         kernel = tilelang.compile(repro, out_idx=[0], target=target)
     actual = kernel()
-    expected = 2 * torch.arange(256, device="cuda", dtype=torch.float32).reshape(16, 16) + 1
+    expected = (
+        2 * torch.arange(256, device="cuda", dtype=torch.float32).reshape(16, 16) + 1
+    )
     torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+
+"""
+    wide[i, r, j] = i * 16 + j + 0
+    wide[i, r+1, j] = i * 16 + j + 1
+
+    stat[i, j] = 2 * i * 16 + 2 * j + 1
+
+"""

@@ -61,7 +61,9 @@ def verify():
     torch.manual_seed(0)
     torch.backends.cuda.matmul.allow_tf32 = False
     for case in ("random", "zero_h", "zero_gemm"):
-        a, b, h = [torch.randn((64, 64), device="cuda", dtype=torch.float16) for _ in range(3)]
+        a, b, h = [
+            torch.randn((64, 64), device="cuda", dtype=torch.float16) for _ in range(3)
+        ]
         if case == "zero_h":
             h.zero_()
         elif case == "zero_gemm":
@@ -77,7 +79,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", action="store_true", help="额外执行 GPU 数值验证")
     parser.add_argument(
-        "--output-dir", type=Path,
+        "--output-dir",
+        type=Path,
         default=Path(__file__).resolve().parents[1] / "tmp" / "triton-4056",
     )
     args = parser.parse_args()
