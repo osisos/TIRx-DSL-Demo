@@ -6,25 +6,36 @@
   "exclude": [
     "**/__pycache__"
   ],
-  "venvPath": "/home/kael/miniconda3/envs",
-  "venv": "tilelang",
-  "pythonVersion": "3.10",
   "typeCheckingMode": "basic",
-  "stubPath": "/home/kael/dev/compat/editor-stubs",
+  "stubPath": ".vscode/source-stubs",
   "reportMissingImports": "error",
   "reportMissingModuleSource": "warning",
   "reportOperatorIssue": "none",
   "reportArgumentType": "none",
   "reportInvalidTypeForm": "none",
   "extraPaths": [
+    "../tile-ai/tilelang",
+    "../tile-ai/tilelang/3rdparty/tvm/python",
     "/home/kael/dev/src/tilelang",
     "/home/kael/dev/src/tilelang/3rdparty/tvm/python",
-    "/home/kael/miniconda3/envs/tilelang/lib/python3.10/site-packages"
+    "/home/kael/miniconda3/envs/tilelang/lib/python3.10/site-packages",
+    ".venv/tilelang/lib/python3.13/site-packages/tilelang/3rdparty/tvm/python",
+    ".venv/tilelang/lib/python3.13/site-packages"
   ],
   "executionEnvironments": [
     {
+      "root": ".vscode/source-stubs/tvm",
+      "extraPaths": [
+        "/home/kael/dev/compat/tvm026/site-packages",
+        "/home/kael/miniconda3/envs/tilelang/lib/python3.10/site-packages",
+        ".venv/lib/python3.13/site-packages"
+      ]
+    },
+    {
       "root": "/home/kael/dev/compat/editor-stubs/tilelang",
       "extraPaths": [
+        "../tile-ai/tilelang",
+        "../tile-ai/tilelang/3rdparty/tvm/python",
         "/home/kael/dev/src/tilelang",
         "/home/kael/dev/src/tilelang/3rdparty/tvm/python",
         "/home/kael/miniconda3/envs/tilelang/lib/python3.10/site-packages"
@@ -48,22 +59,28 @@
       "root": "typings",
       "extraPaths": [
         "/home/kael/dev/compat/tvm026/site-packages",
-        "/home/kael/miniconda3/envs/tilelang/lib/python3.10/site-packages"
+        "/home/kael/miniconda3/envs/tilelang/lib/python3.10/site-packages",
+        ".venv/lib/python3.13/site-packages"
       ]
     },
     {
       "root": "keneral_demo",
       "extraPaths": [
         "/home/kael/dev/compat/tvm026/site-packages",
-        "/home/kael/miniconda3/envs/tilelang/lib/python3.10/site-packages"
+        "/home/kael/miniconda3/envs/tilelang/lib/python3.10/site-packages",
+        ".venv/lib/python3.13/site-packages"
       ]
     },
     {
       "root": ".",
       "extraPaths": [
+        "../tile-ai/tilelang",
+        "../tile-ai/tilelang/3rdparty/tvm/python",
         "/home/kael/dev/src/tilelang",
         "/home/kael/dev/src/tilelang/3rdparty/tvm/python",
-        "/home/kael/miniconda3/envs/tilelang/lib/python3.10/site-packages"
+        "/home/kael/miniconda3/envs/tilelang/lib/python3.10/site-packages",
+        ".venv/tilelang/lib/python3.13/site-packages/tilelang/3rdparty/tvm/python",
+        ".venv/tilelang/lib/python3.13/site-packages"
       ]
     }
   ]

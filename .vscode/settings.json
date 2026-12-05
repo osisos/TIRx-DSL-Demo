@@ -2,9 +2,9 @@
   "geminicodeassist.inlineSuggestions.enableAuto": false,
   "geminicodeassist.inlineSuggestions.nextEditPredictions": false,
   "editor.inlineSuggest.enabled": false,
-  "python.defaultInterpreterPath": "/home/kael/miniconda3/envs/tilelang/bin/python",
+  "python.defaultInterpreterPath": "${workspaceFolder}/.venv/tilelang/bin/python",
   "python.analysis.typeCheckingMode": "basic",
-  "python.analysis.stubPath": "/home/kael/dev/compat/editor-stubs",
+  "python.analysis.stubPath": ".vscode/source-stubs",
   "python.analysis.diagnosticSeverityOverrides": {
     "reportMissingImports": "error",
     "reportMissingModuleSource": "warning",
@@ -44,12 +44,5 @@
     "/home/kael/dev/src/tilelang/3rdparty/tvm/3rdparty/dmlc-core/include",
     "/home/kael/dev/src/tilelang/3rdparty/tvm/3rdparty/dlpack/include",
     "/home/kael/dev/src/tilelang/3rdparty/cutlass/include"
-  ],
-  "python-envs.pythonProjects": [
-    {
-      "path": ".",
-      "envManager": "ms-python.python:conda",
-      "packageManager": "ms-python.python:conda"
-    }
   ]
 }
