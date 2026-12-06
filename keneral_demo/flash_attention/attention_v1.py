@@ -36,6 +36,10 @@ def flash_attention_v1(M: int, N: int, D: int):
 
     SOFTMAX_SCALE = D**-0.5  # Q x K^T 的缩放系数
 
+    CTA_ROWS = WARP_PER_CTA * Q_TILE_M
+    if M <= 0 or M % CTA_ROWS or N < M or N % K_TILE_N or D <= 0 or D % 128:
+        raise ValueError("Expected positive M divisible by 64, N >= M divisible by 8, and positive D divisible by 128")
+
     Q_TILES = D // MMA_K
     RES_TILES = D // MMA_N
 
@@ -202,9 +206,6 @@ def flash_attention_v1(M: int, N: int, D: int):
         # 每个 tile 对应一条 m16n8k16 MMA 的四个 FP32 累加操作数。
         # 按行缩放时，第 h 行对应 RES_LOCAL[tile, 2*h : 2*h+2]。
         RES_LOCAL = RES.local(RES_TILES, 4)
-        for tile in T.unroll(RES_TILES):  # pyright: ignore[reportGeneralTypeIssues]
-            for i in T.unroll(4):  # pyright: ignore[reportGeneralTypeIssues]
-                RES_LOCAL[tile, i] = T.float32(0.0)
 
         # --- K ---
         K = T.alloc_local(
@@ -256,8 +257,6 @@ def flash_attention_v1(M: int, N: int, D: int):
             (16, 1), "float32", layout=QK_ROW_MAX_LAYOUT, align=4
         )
         QK_ROW_MAX_LOCAL = QK_ROW_MAX.local()  # 需要初始化为 负无穷
-        for i in T.unroll(2):  # pyright: ignore[reportGeneralTypeIssues]
-            QK_ROW_MAX_LOCAL[i] = T.float32(float("-inf"))
 
         # TODO：明天从这里继续 ------
 
@@ -277,8 +276,6 @@ def flash_attention_v1(M: int, N: int, D: int):
             (16, 1), "float32", layout=QK_ROW_SUM_LAYOUT, align=4
         )
         QK_ROW_SUM_LOCAL = QK_ROW_SUM.local()
-        for i in T.unroll(2):  # pyright: ignore[reportGeneralTypeIssues]
-            QK_ROW_SUM_LOCAL[i] = T.float32(0.0)
 
         ATTN = T.alloc_local((16, 8), "float16", layout=ATTN_TILE_LAYOUT, align=4)
         ATTN_LOCAL = ATTN.local((4))
@@ -330,34 +327,10 @@ def flash_attention_v1(M: int, N: int, D: int):
             while T.ptx.mbarrier_test_wait_parity(bar, p) == 0:  # 非阻塞等待？
                 T.evaluate(0)  # TODO: 这个是对的吗？
 
-        # NOTE: 这个函数不对，应该需要传入4个warp的Q最大值！
-        # 这里仅处理全速块
         @T.inline
         def Flash_Attention(cta_q_idx):
-            # CTA 协作入口：所有线程以相同的 cta_q_row_start 调用。
-            # 一次处理 WARP_PER_CTA * Q_TILE_M 行 Q；每个 warp 负责其中 Q_TILE_M 行：
-            # q_row_start = cta_q_row_start + warp_id * Q_TILE_M。
-            # QGMEM/KGMEM/VGMEM/OGMEM、寄存器、SMEM 和 barrier 均引用外层存储。
-            # 每个 warp 的目标：
-            # OGMEM[q_row_start:q_row_start+Q_TILE_M, :] =
-            #     softmax(QGMEM[q_row_start:q_row_start+Q_TILE_M, :] @ KGMEM.T / sqrt(D)) @ VGMEM。
-            # 接口范围：非 causal，Q/K/V 均无尾块，K_TILE_N == V_TILE_N。
-            # 调用方保证整个 CTA 的 Q 行范围有效；N % K_TILE_N == 0。
-            # D 还需满足现有加载 helper 和 MMA 的分块约束。
-
-            # TODO: 按 q_row_start 加载当前 warp 的 Q，重置该 Q 块的 max/sum/RES。
-            # TODO: CTA 共同预取 K/V，并遍历 kv_tile_idx in range(N // K_TILE_N)。
-            #       kv_row_start = kv_tile_idx * K_TILE_N，stage = kv_tile_idx % OUTER_STAGE。
-            #       管理槽位的 ready/free 等待与 phase，串联 MMA_Q_K -> ONLINE_SOFTMAX -> MMA_ATTN_V。
-            #       所有 warp 必须参与同一套 CTA 搬运和同步流程。
-            # TODO: 遍历结束后，逐行执行 RES / sum，并按 q_row_start 写回 OGMEM。
-            # NOTE: 外层序列循环与寄存器索引循环分别考虑展开策略。
-            # 仅定义接口；加载、流水线和写回实现待补充。
-            T.evaluate(0)
-
-            # 每个warp 负责一个Q_TILE的计算
-            kv_len = cta_q_idx + 4 * Q_TILE_M  # NOTE: 这里假设 kv 没有超过序列长度
-
+            # 只加载到本 CTA 最后一行 Q 可见的 K/V。
+            kv_len = cta_q_idx + CTA_ROWS
             main_turns = kv_len // K_TILE_N
 
             q_idx = cta_q_idx + warp_id * Q_TILE_M  # 当前warp负责的q idx 起点
@@ -393,14 +366,16 @@ def flash_attention_v1(M: int, N: int, D: int):
                 T.ptx.mbarrier.arrive(V_SMEM_READY_BAR.ptr_to([s]))
 
                 # 计算 Q @ K^T，再更新 online softmax 状态和 attention 片段。
-                MMA_Q_K(s, q_idx, kv_idx)
+                if kv_idx < q_idx + Q_TILE_M:
+                    MMA_Q_K(s)
                 # 计算完成，标记 K SMEM 使用完成 -- （这个似乎需要4个warp的同步）
                 T.ptx.mbarrier.arrive(K_SMEM_FREE_BAR.ptr_to([s]))
 
                 # mask
-                CAUSAL_MASK(OUTER_STAGE, q_idx, kv_idx)
-                # online soft max
-                ONLINE_SOFTMAX()
+                if kv_idx < q_idx + Q_TILE_M:
+                    if kv_idx + K_TILE_N > q_idx:
+                        CAUSAL_MASK(q_idx, kv_idx)
+                    ONLINE_SOFTMAX()
 
                 # 等待其他线程的 K smem 使用完毕
                 wait_phase(K_SMEM_FREE_BAR.ptr_to([s]), k_free_phase[s])
@@ -420,7 +395,8 @@ def flash_attention_v1(M: int, N: int, D: int):
                     T.ptx.cp_async.mbarrier.arrive(K_SMEM_READY_BAR.ptr_to([next_s]))
                     T.ptx.mbarrier.arrive(K_SMEM_READY_BAR.ptr_to([next_s]))
 
-                MMA_ATTN_V(s, q_idx, kv_idx)
+                if kv_idx < q_idx + Q_TILE_M:
+                    MMA_ATTN_V(s)
 
                 # 报告 v 使用完成
                 T.ptx.mbarrier.arrive(V_SMEM_FREE_BAR.ptr_to([s]))
@@ -433,7 +409,7 @@ def flash_attention_v1(M: int, N: int, D: int):
                 QK_LOCAL_VIEW[i] = T.float32(0.0)
 
         @T.inline
-        def ONLINE_SOFTMAX(q_idx, kv_idx):
+        def ONLINE_SOFTMAX():
             """
             对当前 QK 片段执行 online softmax：更新逐行 max/sum，
             重缩放 RES，并生成供 MMA_ATTN_V 使用的 FP16 attention 片段。
@@ -441,9 +417,6 @@ def flash_attention_v1(M: int, N: int, D: int):
             # QK 连续视图
             # [0, 1] <-> [[0,0], [0,1]]
             # [2, 3] <-> [[8,0], [8,1]]
-            if q_idx + Q_TILE_M <= kv_idx:
-                # 直接跳过计算
-                return
 
             # softmax 的输入为 QK / sqrt(D)，先缩放再计算逐行 max、exp 和 sum。
             for i in T.unroll(4):  # pyright: ignore[reportGeneralTypeIssues]
@@ -522,13 +495,7 @@ def flash_attention_v1(M: int, N: int, D: int):
                 ATTN_LOCAL[i] = T.float16(QK_ACC_VIEW[i])
 
         @T.inline
-        def CAUSAL_MASK(out_stage, q_idx, kv_idx):
-
-            # 直接跳过逻辑
-            if q_idx + Q_TILE_M <= kv_idx:
-                return
-            if kv_idx + K_TILE_N <= q_idx:
-                return
+        def CAUSAL_MASK(q_idx, kv_idx):
 
             k_base_offset = (lane_id % 4) * 2
             q_base = lane_id // 4
@@ -544,11 +511,7 @@ def flash_attention_v1(M: int, N: int, D: int):
         # res = exp(QK - Attn_max) @ V + res * exp(-attn_diff)
 
         @T.inline
-        def MMA_ATTN_V(out_stage, q_idx, kv_idx):
-
-            # 跳过计算逻辑
-            if q_idx + Q_TILE_M <= kv_idx:
-                return
+        def MMA_ATTN_V(out_stage):
 
             # 计算ATTN x V，规约的中间维度 = 8
             # RES = RES + ATTN x V，其中, ATTN = fp32, V = fp16
@@ -562,7 +525,6 @@ def flash_attention_v1(M: int, N: int, D: int):
             # 计算 Attn_tile x V
             # 本次使用复制出一段新的寄存器
 
-            N_STPS = D // MMA_N  # 沿输出列分块，PV 的规约维度固定为 8。
 
             # 本函数计算过程和QxK^T计算相同
 
@@ -570,7 +532,7 @@ def flash_attention_v1(M: int, N: int, D: int):
             for s in T.unroll(
                 INNER_STAGE - 1
             ):  # pyright: ignore[reportGeneralTypeIssues]
-                if s < N_STPS:
+                if s < RES_TILES:
                     T.warp.copy(
                         V[s, 0:8, 0:MMA_N],
                         VSMEM[out_stage, 0:8, (s * MMA_N) : ((s + 1) * MMA_N)],
@@ -578,11 +540,11 @@ def flash_attention_v1(M: int, N: int, D: int):
                     )
 
             # 执行流水线
-            for n in T.unroll(N_STPS):  # pyright: ignore[reportGeneralTypeIssues]
+            for n in T.unroll(RES_TILES):  # pyright: ignore[reportGeneralTypeIssues]
                 pre_n: T.let = n + INNER_STAGE - 1
                 pre_s: T.let = pre_n % INNER_STAGE
 
-                if pre_n < N_STPS:
+                if pre_n < RES_TILES:
                     T.warp.copy(
                         V[pre_s, 0:8, 0:MMA_N],
                         VSMEM[out_stage, 0:8, (pre_n * MMA_N) : ((pre_n + 1) * MMA_N)],
@@ -612,24 +574,18 @@ def flash_attention_v1(M: int, N: int, D: int):
                 )
 
             # # 计算流水线结束。接下来 / attn_row_max
-            # for n in T.unroll(N_STPS):  # pyright: ignore[reportGeneralTypeIssues]
+            # for n in T.unroll(RES_TILES):  # pyright: ignore[reportGeneralTypeIssues]
             #     for i in T.unroll(4):  # pyright: ignore[reportGeneralTypeIssues]
             #         RES[n, i] = RES[n, i] // QK_ROW_SUM_LOCAL[i // 2]
 
         @T.inline
-        def MMA_Q_K(out_stage, q_idx, k_idx):
+        def MMA_Q_K(out_stage):
             # q_tile: [q_idx, q_idx + 16]
             # k_tile: [k_idx, k_idx + 8]
-            # 跳过计算逻辑
-            if q_idx + Q_TILE_M <= k_idx:
-                # 直接跳过计算
-                return
-
             # 每个 K tile 独立计算 Q @ K^T，先清零当前 QK 累加器。
             CLEAN_QK_REG()
 
             # QxK的中间规约维度是16
-            K_STPS = D // 16
             # 实现一个内层流水线，注意，load_smem_to_reg 是可以使用寄存器依赖检查来同步的，不需要手动写同步原语
 
             # 预填充
@@ -637,7 +593,7 @@ def flash_attention_v1(M: int, N: int, D: int):
             for s in T.unroll(
                 INNER_STAGE - 1
             ):  # pyright: ignore[reportGeneralTypeIssues]
-                if s < K_STPS:
+                if s < Q_TILES:
                     # TODO: 确认TIRx lowering的结果，是否支持swizzle
                     T.warp.copy(
                         K[s, 0:8, 0:MMA_K],
@@ -645,7 +601,7 @@ def flash_attention_v1(M: int, N: int, D: int):
                         dispatch="ldstmatrix",
                     )
 
-            for ki in T.unroll(K_STPS):  # pyright: ignore[reportGeneralTypeIssues]
+            for ki in T.unroll(Q_TILES):  # pyright: ignore[reportGeneralTypeIssues]
                 # 预发起下一段的加载，加载的部分可以轻微错开
 
                 # NOTE: [Local Memory 风险 - T.let 绑定运行时 Var]
@@ -656,7 +612,7 @@ def flash_attention_v1(M: int, N: int, D: int):
                 pre_k: T.let = ki + INNER_STAGE - 1
                 pre_s: T.let = pre_k % INNER_STAGE
 
-                if pre_k < K_STPS:
+                if pre_k < Q_TILES:
                     T.warp.copy(
                         K[pre_s, 0:8, 0:MMA_K],
                         KSMEM[out_stage, 0:8, (pre_k * MMA_K) : ((pre_k + 1) * MMA_K)],
@@ -704,14 +660,40 @@ def flash_attention_v1(M: int, N: int, D: int):
             """
             softmax的执行过程，我们对 attention x v 的累加，没有除 sum，需要在最后归一化一次
             """
-            t = D // K_TILE_N
             alpha_0 = 1 / QK_ROW_SUM_LOCAL[0]
             alpha_1 = 1 / QK_ROW_SUM_LOCAL[1]
 
-            for i in T.unroll(t):  # pyright: ignore[reportGeneralTypeIssues]
+            for i in T.unroll(RES_TILES):  # pyright: ignore[reportGeneralTypeIssues]
                 RES_LOCAL[i, 0] *= alpha_0
                 RES_LOCAL[i, 1] *= alpha_0
                 RES_LOCAL[i, 2] *= alpha_1
                 RES_LOCAL[i, 3] *= alpha_1
+
+        for turn in range(T.ceildiv(M // CTA_ROWS, BLOCK_CNT)):
+            block = turn * BLOCK_CNT + bx
+            if block < M // CTA_ROWS:
+                cta_row = block * CTA_ROWS
+                warp_row = cta_row + warp_id * Q_TILE_M
+                for i in T.unroll(2):
+                    QK_ROW_MAX_LOCAL[i] = T.float32(float("-inf"))
+                    QK_ROW_SUM_LOCAL[i] = T.float32(0.0)
+                for tile in T.unroll(RES_TILES):
+                    for i in T.unroll(4):
+                        RES_LOCAL[tile, i] = T.float32(0.0)
+
+                # 每个 lane 从 Q 的两行各取 4 个元素。
+                for tile in T.unroll(Q_TILES):
+                    for i in T.unroll(8):
+                        row = warp_row + lane_id // 4 + (i // 2 % 2) * 8
+                        col = tile * MMA_K + (i // 4) * 8 + (lane_id % 4) * 2 + i % 2
+                        Q_LOCAL[tile, i] = QGMEM[row, col]
+
+                Flash_Attention(cta_row)
+                NORMALIZE_RES()
+                for tile in T.unroll(RES_TILES):
+                    for i in T.unroll(4):
+                        row = warp_row + lane_id // 4 + (i // 2) * 8
+                        col = tile * MMA_N + (lane_id % 4) * 2 + i % 2
+                        OGMEM[row, col] = T.float16(RES_LOCAL[tile, i])
 
     return kernel
