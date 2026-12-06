@@ -9,10 +9,10 @@ IR 默认保存到 tmp/gather-8706，可搜索 ttg.convert_layout 并查看其�
 import argparse
 from pathlib import Path
 
-import triton
-import triton.testing
 import torch
+import triton
 import triton.language as tl
+import triton.testing
 
 
 @triton.jit

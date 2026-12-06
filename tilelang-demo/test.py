@@ -1,6 +1,6 @@
-import torch
 import tilelang
 import tilelang.language as T
+import torch
 
 
 @tilelang.jit(out_idx=[2])

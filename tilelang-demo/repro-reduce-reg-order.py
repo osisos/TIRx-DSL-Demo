@@ -10,9 +10,9 @@
   /home/kael/miniconda3/envs/tilelang/bin/python tilelang-demo/repro-reduce-reg-order.py
 """
 
-import torch
 import tilelang
 import tilelang.language as T
+import torch
 
 
 # ============================================================================
@@ -29,7 +29,10 @@ def minimal_explicit(out: T.Tensor((2, 64), "float32")):
         T.annotate_layout(
             {
                 # 即使同时显式指定 wide 布局（不走 fallback 反推），上游主干同样复现该 bug
-                wide: T.Fragment((2, 2, 64), forward_thread_fn=lambda i, r, j: j % 32),
+                wide: T.Fragment(
+                    (2, 2, 64),
+                    forward_thread_fn=lambda i, r, j: j % 32,
+                ),
                 stat: T.Fragment(
                     (2, 64),
                     forward_thread_fn=lambda i, j: j % 32,
@@ -64,7 +67,9 @@ def minimal_gemm_epilogue(out: T.Tensor((16, 16), "float32")):
             out[i, j] = stat[i, j] + acc[i, j]
 
 
-def verify_case(name: str, func, expected: torch.Tensor, sample_coords: list[tuple[int, int]]) -> bool:
+def verify_case(
+    name: str, func, expected: torch.Tensor, sample_coords: list[tuple[int, int]]
+) -> bool:
     print(f"=== {name} ===")
     kernel = tilelang.compile(func, out_idx=[0], target="cuda")
     print("--- Generated CUDA kernel ---")
@@ -76,7 +81,9 @@ def verify_case(name: str, func, expected: torch.Tensor, sample_coords: list[tup
     actual = kernel()
     ok = torch.equal(actual, expected)
     for r, c in sample_coords:
-        print(f"  out[{r}, {c:2d}]: actual = {actual[r, c].item():6.1f}, expected = {expected[r, c].item():6.1f}")
+        print(
+            f"  out[{r}, {c:2d}]: actual = {actual[r, c].item():6.1f}, expected = {expected[r, c].item():6.1f}"
+        )
     if ok:
         print(f"[PASS] {name}\n")
     else:
@@ -87,10 +94,20 @@ def verify_case(name: str, func, expected: torch.Tensor, sample_coords: list[tup
 
 if __name__ == "__main__":
     exp1 = 2 * torch.arange(128, device="cuda", dtype=torch.float32).reshape(2, 64) + 1
-    ok1 = verify_case("Case 1: minimal_explicit (2,2,64)->(2,64)", minimal_explicit, exp1, [(0, 0), (0, 32), (1, 0), (1, 32)])
+    ok1 = verify_case(
+        "Case 1: minimal_explicit (2,2,64)->(2,64)",
+        minimal_explicit,
+        exp1,
+        [(0, 0), (0, 32), (1, 0), (1, 32)],
+    )
 
     exp2 = 2 * torch.arange(256, device="cuda", dtype=torch.float32).reshape(16, 16) + 1
-    ok2 = verify_case("Case 2: minimal_gemm_epilogue (16,2,16)->(16,16)", minimal_gemm_epilogue, exp2, [(0, 0), (0, 2), (0, 8), (8, 0)])
+    ok2 = verify_case(
+        "Case 2: minimal_gemm_epilogue (16,2,16)->(16,16)",
+        minimal_gemm_epilogue,
+        exp2,
+        [(0, 0), (0, 2), (0, 8), (8, 0)],
+    )
 
     if not (ok1 and ok2):
         raise SystemExit(1)
