@@ -33,12 +33,29 @@ def bug_kernel(out: T.Tensor((2, 64), "float32")):
         T.copy(stat, out)
 
 
+@T.prim_func
+def bug_mma_kernel(out: T.Tensor((16, 16), "float32")):
+    with T.Kernel(1, threads=32):
+        a = T.alloc_shared((16, 16), "float16")
+        stat = T.alloc_fragment((16, 16), "float32")
+        wide = T.alloc_fragment((16, 2, 16), "float32")
+
+        T.clear(a)
+        T.gemm(a, a, stat, clear_accum=True)
+
+        for i, r, j in T.Parallel(16, 2, 16):
+            wide[i, r, j] = stat[i, j] + i * 16 + j + r
+
+        T.reduce_sum(wide, stat, dim=1, clear=True)
+        T.copy(stat, out)
+
+
 if __name__ == "__main__":
     trace_dir = Path(__file__).resolve().parents[1] / "tmp" / "lower_trace" / "cuda"
     lower_trace.enable(mode="html", trace_dir=str(trace_dir))
     with Target({"kind": "cuda", "arch": "sm_89"}) as target:
         artifact = tilelang.lower(
-            bug_kernel,
+            bug_mma_kernel,
             target=target,
             enable_host_codegen=False,
             enable_device_compile=False,
