@@ -2,7 +2,6 @@
   "geminicodeassist.inlineSuggestions.enableAuto": false,
   "geminicodeassist.inlineSuggestions.nextEditPredictions": false,
   "editor.inlineSuggest.enabled": false,
-  "python.defaultInterpreterPath": "${workspaceFolder}/.venv/tilelang/bin/python",
   "python.analysis.typeCheckingMode": "basic",
   "python.analysis.stubPath": ".vscode/source-stubs",
   "python.analysis.diagnosticSeverityOverrides": {

@@ -6,23 +6,26 @@
     },
     {
       "name": "tilelang-src (编译器源码)",
-      "path": "../tile-ai/tilelang"
+      "path": "/home/kael/dev/src/tilelang"
     }
   ],
   "settings": {
-    "python.defaultInterpreterPath": "${workspaceFolder:TIRx-DSL-Demo (工作区)}/.venv/tilelang/bin/python",
+    "python.defaultInterpreterPath": "/home/kael/miniconda3/envs/tilelang/bin/python",
     "[cpp]": {
+      "editor.stickyScroll.defaultModel": "outlineModel",
+      "editor.stickyScroll.maxLineCount": 10,
       "editor.defaultFormatter": "llvm-vs-code-extensions.vscode-clangd",
       "editor.formatOnSave": true
     },
+    "clangd.path": "/home/kael/.local/share/clangd/clangd_23.1.0/bin/clangd",
     "clangd.arguments": [
-      "--compile-commands-dir=${workspaceFolder:tilelang-src (编译器源码)}/build/mle-macos",
+      "--compile-commands-dir=/home/kael/dev/src/tilelang/build",
       "--background-index",
       "--completion-style=detailed",
       "--header-insertion=never"
     ],
     "C_Cpp.intelliSenseEngine": "disabled",
-    "C_Cpp.default.compileCommands": "${workspaceFolder:tilelang-src (编译器源码)}/build/mle-macos/compile_commands.json",
+    "C_Cpp.default.compileCommands": "${workspaceFolder:tilelang-src (编译器源码)}/build/compile_commands.json",
     "C_Cpp.default.cppStandard": "c++20"
   }
 }

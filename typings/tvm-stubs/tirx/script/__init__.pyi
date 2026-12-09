@@ -42,6 +42,7 @@ from .builder.ir import address_of as address_of
 from .builder.ir import alloc_buffer as alloc_buffer
 from .builder.ir import alloc_local as alloc_local
 from .builder.ir import attr as attr
+from .builder.ir import ceildiv as ceildiv
 from .builder.ir import cta_id as cta_id
 from .builder.ir import decl_buffer as decl_buffer
 from .builder.ir import device_entry as device_entry

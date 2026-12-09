@@ -38,7 +38,9 @@ def flash_attention_v1(M: int, N: int, D: int):
 
     CTA_ROWS = WARP_PER_CTA * Q_TILE_M
     if M <= 0 or M % CTA_ROWS or N < M or N % K_TILE_N or D <= 0 or D % 128:
-        raise ValueError("Expected positive M divisible by 64, N >= M divisible by 8, and positive D divisible by 128")
+        raise ValueError(
+            "Expected positive M divisible by 64, N >= M divisible by 8, and positive D divisible by 128"
+        )
 
     Q_TILES = D // MMA_K
     RES_TILES = D // MMA_N
@@ -524,7 +526,6 @@ def flash_attention_v1(M: int, N: int, D: int):
 
             # 计算 Attn_tile x V
             # 本次使用复制出一段新的寄存器
-
 
             # 本函数计算过程和QxK^T计算相同
 
