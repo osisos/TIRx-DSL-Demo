@@ -37,7 +37,15 @@ def flash_attention_v2c(M: int, N: int, D: int, outer_stage: int = OUTER_STAGE):
         # --- 1. 共享内存与 mbarrier 分配 ---
         pool = T.SMEMPool()
         state = FlashAttnState(
-            cfg, pool, QGMEM, KGMEM, VGMEM, OGMEM, warp_id, lane_id, outer_stage=outer_stage
+            cfg,
+            pool,
+            QGMEM,
+            KGMEM,
+            VGMEM,
+            OGMEM,
+            warp_id,
+            lane_id,
+            outer_stage=outer_stage,
         )
 
         K_SMEM_READY_BAR = pool.alloc((outer_stage,), "uint64", align=8)
@@ -171,7 +179,15 @@ def flash_attention_v2d(M: int, N: int, D: int, outer_stage: int = OUTER_STAGE):
         # --- 1. 共享内存与 mbarrier 分配 ---
         pool = T.SMEMPool()
         state = FlashAttnState(
-            cfg, pool, QGMEM, KGMEM, VGMEM, OGMEM, warp_id, lane_id, outer_stage=outer_stage
+            cfg,
+            pool,
+            QGMEM,
+            KGMEM,
+            VGMEM,
+            OGMEM,
+            warp_id,
+            lane_id,
+            outer_stage=outer_stage,
         )
 
         K_SMEM_READY_BAR = pool.alloc((outer_stage,), "uint64", align=8)
@@ -352,5 +368,3 @@ v2c vs v2d (OUTER_STAGE = 2, 3, 4) 性能实测记录与流水线架构洞见
        而在 Ada (SM89) 上，下一步破局点是：① 用硬件计数器 cp.async.commit_group / wait_group + __syncthreads()
        替代 4*S 个 mbarrier 并消灭 304B Local Memory 栈帧；② 将 Bc 从 8 扩大到 32/64，成倍摊薄同步与 Softmax 重缩放税。
 """
-
-
