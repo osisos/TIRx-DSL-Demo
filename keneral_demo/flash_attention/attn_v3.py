@@ -1,5 +1,5 @@
 """
-v2a v2b 不直接解决问题，主要还是 v 的加载没有 二阶段流水线，接下来把 v 接入二级流水
+v3, 更换同步手段，从 mabrrier 切换到 轻量级的cta sync.
 """
 
 from tvm.tirx import script as T
@@ -18,7 +18,7 @@ from .attn_common import (
 )
 
 
-def flash_attention_v2c(M: int, N: int, D: int, outer_stage: int = OUTER_STAGE):
+def flash_attention_v3a(M: int, N: int, D: int, outer_stage: int = OUTER_STAGE):
     cfg = make_attn_config(M, N, D, outer_stage=outer_stage)
 
     @T.prim_func
@@ -48,29 +48,9 @@ def flash_attention_v2c(M: int, N: int, D: int, outer_stage: int = OUTER_STAGE):
             outer_stage=outer_stage,
         )
 
-        K_SMEM_READY_BAR = pool.alloc((outer_stage,), "uint64", align=8)
-        K_SMEM_FREE_BAR = pool.alloc((outer_stage,), "uint64", align=8)
-        V_SMEM_READY_BAR = pool.alloc((outer_stage,), "uint64", align=8)
-        V_SMEM_FREE_BAR = pool.alloc((outer_stage,), "uint64", align=8)
         pool.commit()
 
-        if warp_id == 0 and lane_id == 0:
-            for i in range(outer_stage):
-                T.ptx.mbarrier.init(K_SMEM_READY_BAR.ptr_to([i]), 128)
-                T.ptx.mbarrier.init(V_SMEM_READY_BAR.ptr_to([i]), 128)
-                T.ptx.mbarrier.init(K_SMEM_FREE_BAR.ptr_to([i]), 128)
-                T.ptx.mbarrier.init(V_SMEM_FREE_BAR.ptr_to([i]), 128)
         T.cuda.cta_sync()
-
-        k_ready_phase = T.alloc_local((outer_stage,), "uint32")
-        k_free_phase = T.alloc_local((outer_stage,), "uint32")
-        v_free_phase = T.alloc_local((outer_stage,), "uint32")
-        v_ready_phase = T.alloc_local((outer_stage,), "uint32")
-        for i in T.unroll(outer_stage):  # pyright: ignore[reportGeneralTypeIssues]
-            k_free_phase[i] = 0
-            k_ready_phase[i] = 0
-            v_ready_phase[i] = 0
-            v_free_phase[i] = 0
 
         # --- 2. 寄存器片段分配 ---
         state.alloc_registers()
@@ -83,20 +63,16 @@ def flash_attention_v2c(M: int, N: int, D: int, outer_stage: int = OUTER_STAGE):
             q_idx = cta_q_idx + warp_id * Q_TILE_M
 
             # 预热：发起前 outer_stage - 1 轮 K/V 的异步加载
-            for s in T.unroll(
-                outer_stage - 1
-            ):  # pyright: ignore[reportGeneralTypeIssues]
+            for s in T.unroll(outer_stage):
                 if s < main_turns:
                     kv_idx = s * MMA_N
                     # load k
                     state.load_k_to_smem(s, kv_idx)
-                    T.ptx.cp_async.mbarrier.arrive(K_SMEM_READY_BAR.ptr_to([s]))
-                    T.ptx.mbarrier.arrive(K_SMEM_READY_BAR.ptr_to([s]))
+                    T.ptx.cp_async.commit_group()
 
                     # load v
                     state.load_v_to_smem(s, kv_idx)
-                    T.ptx.cp_async.mbarrier.arrive(V_SMEM_READY_BAR.ptr_to([s]))
-                    T.ptx.mbarrier.arrive(V_SMEM_READY_BAR.ptr_to([s]))
+                    T.ptx.cp_async.commit_group()
 
             # 主循环
             for i in range(main_turns):
@@ -105,44 +81,39 @@ def flash_attention_v2c(M: int, N: int, D: int, outer_stage: int = OUTER_STAGE):
 
                 # 在等待 K_READY 之前提前发起当轮 V 的加载
 
-                wait_phase(K_SMEM_READY_BAR.ptr_to([s]), k_ready_phase[s])
-                k_ready_phase[s] = k_ready_phase[s] ^ T.uint32(1)
+                # k 加载完成
+                T.ptx.cp_async.wait_group(outer_stage * 2 - 1)
+                T.cuda.cta_sync()
 
                 if kv_idx < q_idx + Q_TILE_M:
                     state.mma_q_k(s)
-                T.ptx.mbarrier.arrive(K_SMEM_FREE_BAR.ptr_to([s]))
 
                 if kv_idx < q_idx + Q_TILE_M:
                     if kv_idx + K_TILE_N > q_idx:
                         state.causal_mask(q_idx, kv_idx)
                     state.online_softmax()
 
-                wait_phase(V_SMEM_READY_BAR.ptr_to([s]), v_ready_phase[s])
-                v_ready_phase[s] = v_ready_phase[s] ^ T.uint32(1)
+                # 等待v加载完成。
+                T.ptx.cp_async.wait_group(outer_stage * 2 - 2)
+                T.cuda.cta_sync()
+
+                # v 加载完成，同时意味着 k 用完了，可以发起下一轮加载了。
+                next_kv = i + outer_stage
+                next_row_offset = next_kv * K_TILE_N
+                next_s = next_kv % outer_stage
+
+                if next_kv < main_turns:
+                    state.load_k_to_smem(next_s, next_row_offset)
+                T.ptx.cp_async.commit_group()
 
                 if kv_idx < q_idx + Q_TILE_M:
                     state.mma_attn_v(s)
-                T.ptx.mbarrier.arrive(V_SMEM_FREE_BAR.ptr_to([s]))
 
-                # [v2c] 合并同步释放到循环尾部
-                wait_phase(K_SMEM_FREE_BAR.ptr_to([s]), k_free_phase[s])
-                k_free_phase[s] = k_free_phase[s] ^ T.uint32(1)
-
-                wait_phase(V_SMEM_FREE_BAR.ptr_to([s]), v_free_phase[s])
-                v_free_phase[s] = v_free_phase[s] ^ T.uint32(1)
-
-                next_kv = i + outer_stage - 1
+                # v 用完了，发起加载
+                T.cuda.cta_sync()
                 if next_kv < main_turns:
-                    next_row_offset = next_kv * K_TILE_N
-                    next_s = next_kv % outer_stage
-
-                    state.load_k_to_smem(next_s, next_row_offset)
-                    T.ptx.cp_async.mbarrier.arrive(K_SMEM_READY_BAR.ptr_to([next_s]))
-                    T.ptx.mbarrier.arrive(K_SMEM_READY_BAR.ptr_to([next_s]))
-
                     state.load_v_to_smem(next_s, next_row_offset)
-                    T.ptx.cp_async.mbarrier.arrive(V_SMEM_READY_BAR.ptr_to([next_s]))
-                    T.ptx.mbarrier.arrive(V_SMEM_READY_BAR.ptr_to([next_s]))
+                T.ptx.cp_async.commit_group()
 
         # --- 4. Persistent CTA 分块调度 ---
         for turn in range(T.ceildiv(M // CTA_ROWS, BLOCK_CNT)):
@@ -160,7 +131,7 @@ def flash_attention_v2c(M: int, N: int, D: int, outer_stage: int = OUTER_STAGE):
     return kernel
 
 
-def flash_attention_v2d(M: int, N: int, D: int, outer_stage: int = OUTER_STAGE):
+def flash_attention_v3b(M: int, N: int, D: int, outer_stage: int = OUTER_STAGE):
     cfg = make_attn_config(M, N, D, outer_stage=outer_stage)
 
     @T.prim_func
@@ -190,29 +161,9 @@ def flash_attention_v2d(M: int, N: int, D: int, outer_stage: int = OUTER_STAGE):
             outer_stage=outer_stage,
         )
 
-        K_SMEM_READY_BAR = pool.alloc((outer_stage,), "uint64", align=8)
-        K_SMEM_FREE_BAR = pool.alloc((outer_stage,), "uint64", align=8)
-        V_SMEM_READY_BAR = pool.alloc((outer_stage,), "uint64", align=8)
-        V_SMEM_FREE_BAR = pool.alloc((outer_stage,), "uint64", align=8)
         pool.commit()
 
-        if warp_id == 0 and lane_id == 0:
-            for i in range(outer_stage):
-                T.ptx.mbarrier.init(K_SMEM_READY_BAR.ptr_to([i]), 128)
-                T.ptx.mbarrier.init(V_SMEM_READY_BAR.ptr_to([i]), 128)
-                T.ptx.mbarrier.init(K_SMEM_FREE_BAR.ptr_to([i]), 128)
-                T.ptx.mbarrier.init(V_SMEM_FREE_BAR.ptr_to([i]), 128)
         T.cuda.cta_sync()
-
-        k_ready_phase = T.alloc_local((outer_stage,), "uint32")
-        k_free_phase = T.alloc_local((outer_stage,), "uint32")
-        v_free_phase = T.alloc_local((outer_stage,), "uint32")
-        v_ready_phase = T.alloc_local((outer_stage,), "uint32")
-        for i in T.unroll(outer_stage):  # pyright: ignore[reportGeneralTypeIssues]
-            k_free_phase[i] = 0
-            k_ready_phase[i] = 0
-            v_ready_phase[i] = 0
-            v_free_phase[i] = 0
 
         # --- 2. 寄存器片段分配 ---
         state.alloc_registers()
@@ -225,68 +176,58 @@ def flash_attention_v2d(M: int, N: int, D: int, outer_stage: int = OUTER_STAGE):
             q_idx = cta_q_idx + warp_id * Q_TILE_M
 
             # 预热：发起前 outer_stage - 1 轮 K/V 的异步加载
-            for s in T.unroll(
-                outer_stage - 1
-            ):  # pyright: ignore[reportGeneralTypeIssues]
+            for s in T.unroll(outer_stage):
                 if s < main_turns:
                     kv_idx = s * MMA_N
                     # load k
                     state.load_k_to_smem(s, kv_idx)
-                    T.ptx.cp_async.mbarrier.arrive(K_SMEM_READY_BAR.ptr_to([s]))
-                    T.ptx.mbarrier.arrive(K_SMEM_READY_BAR.ptr_to([s]))
+                    T.ptx.cp_async.commit_group()
 
                     # load v
                     state.load_v_to_smem(s, kv_idx)
-                    T.ptx.cp_async.mbarrier.arrive(V_SMEM_READY_BAR.ptr_to([s]))
-                    T.ptx.mbarrier.arrive(V_SMEM_READY_BAR.ptr_to([s]))
+                    T.ptx.cp_async.commit_group()
+
+            # k 加载完成
+            T.ptx.cp_async.wait_group(outer_stage * 2 - 1)
+            T.cuda.cta_sync()
 
             # 主循环
             for i in range(main_turns):
                 s = i % outer_stage
                 kv_idx = i * MMA_N
-                next_kv = i + outer_stage - 1
 
                 # 在等待 K_READY 之前提前发起当轮 V 的加载
-
-                wait_phase(K_SMEM_READY_BAR.ptr_to([s]), k_ready_phase[s])
-                k_ready_phase[s] = k_ready_phase[s] ^ T.uint32(1)
-
                 if kv_idx < q_idx + Q_TILE_M:
                     state.mma_q_k(s)
-                T.ptx.mbarrier.arrive(K_SMEM_FREE_BAR.ptr_to([s]))
 
                 if kv_idx < q_idx + Q_TILE_M:
                     if kv_idx + K_TILE_N > q_idx:
                         state.causal_mask(q_idx, kv_idx)
                     state.online_softmax()
 
-                wait_phase(K_SMEM_FREE_BAR.ptr_to([s]), k_free_phase[s])
-                k_free_phase[s] = k_free_phase[s] ^ T.uint32(1)
+                # 等待v加载完成。
+                T.ptx.cp_async.wait_group(outer_stage * 2 - 2)
+                T.cuda.cta_sync()
 
-                # k 用完之后，立即发起加载。
+                # v 加载完成，同时意味着 k 用完了，可以发起下一轮加载了。
+                next_kv = i + outer_stage
+                next_row_offset = next_kv * K_TILE_N
+                next_s = next_kv % outer_stage
+
                 if next_kv < main_turns:
-                    next_row_offset = next_kv * K_TILE_N
-                    next_s = next_kv % outer_stage
                     state.load_k_to_smem(next_s, next_row_offset)
-                    T.ptx.cp_async.mbarrier.arrive(K_SMEM_READY_BAR.ptr_to([next_s]))
-                    T.ptx.mbarrier.arrive(K_SMEM_READY_BAR.ptr_to([next_s]))
-
-                wait_phase(V_SMEM_READY_BAR.ptr_to([s]), v_ready_phase[s])
-                v_ready_phase[s] = v_ready_phase[s] ^ T.uint32(1)
+                T.ptx.cp_async.commit_group()
 
                 if kv_idx < q_idx + Q_TILE_M:
                     state.mma_attn_v(s)
-                T.ptx.mbarrier.arrive(V_SMEM_FREE_BAR.ptr_to([s]))
 
-                wait_phase(V_SMEM_FREE_BAR.ptr_to([s]), v_free_phase[s])
-                v_free_phase[s] = v_free_phase[s] ^ T.uint32(1)
+                # K + 1 加载完并且, V 用完了，并且做一个同步，确保可以加载V。
+                T.ptx.cp_async.wait_group(outer_stage * 2 - 2)
+                T.cuda.cta_sync()
 
                 if next_kv < main_turns:
-                    next_row_offset = next_kv * K_TILE_N
-                    next_s = next_kv % outer_stage
                     state.load_v_to_smem(next_s, next_row_offset)
-                    T.ptx.cp_async.mbarrier.arrive(V_SMEM_READY_BAR.ptr_to([next_s]))
-                    T.ptx.mbarrier.arrive(V_SMEM_READY_BAR.ptr_to([next_s]))
+                T.ptx.cp_async.commit_group()
 
         # --- 4. Persistent CTA 分块调度 ---
         for turn in range(T.ceildiv(M // CTA_ROWS, BLOCK_CNT)):
@@ -305,4 +246,4 @@ def flash_attention_v2d(M: int, N: int, D: int, outer_stage: int = OUTER_STAGE):
 
 
 # 兼容 verify_attention_v1.build_kernel 的入口命名
-flash_attention_v1 = flash_attention_v2d
+flash_attention_v1 = flash_attention_v3b
