@@ -147,3 +147,11 @@ Br 变小会减少 Q/result 的寄存器需求，使调度和资源分配更灵�
 验证时比较实际执行时间、编译后的每线程寄存器数和 spill、smem 占用及等待原因。需要同时检查数值误差，并覆盖不同序列长度与 causal 对角线边界；“能隐藏加载延迟”和“Tensor Core 跑满”是不同目标。
 
 参考：[CUDA 异步数据搬运与延迟隐藏](https://docs.nvidia.com/cuda/archive/13.1.1/cuda-programming-guide/03-advanced/advanced-kernel-programming.html)。
+
+## TODO：待验证实验
+
+- [ ] **对比中间同步“落刀位置”在 `Online Softmax` 前 vs 后的效率差异**（待 `v4` 完成后统一实测 A/B 对照）：
+  1. **刀切在 `Softmax` 之后（`v3b / v3d` 写法）**：`mma(Q, K[i])` $\to$ `Online Softmax` $\to$ **`wait(V[i]) + cta_sync` + `load(K[next])`** $\to$ `mma(P, V[i])`（打断了 `Softmax -> PV` 跨管线交叠）；
+  2. **刀切在 `Softmax` 之前（官方 FA2 `flash_fwd_kernel.h` 写法）**：`mma(Q, K[i])` $\to$ **`wait(V[i]) + cta_sync` + `load(K[next])`** $\to$ `Online Softmax` $\to$ `mma(P, V[i])`（利用纯寄存器的 `Online Softmax` 掩盖 `load(K[next])` 发射延迟，同时保住 `Softmax(ALU/SFU/SHFL) -> ldmatrix(V) -> PV(HMMA)` 连续不断裂，且在 `S = 1` 单缓冲极限 SMEM 下可实现 K/V 乒乓重叠）；
+  3. **尾部单次切刀（`v3e` 写法，需 `S >= 2` 成对缓冲）**：`mma(Q, K[i])` $\to$ `Online Softmax` $\to$ `mma(P, V[i])` $\to$ **`wait + cta_sync` + `load(K[next], V[next])`**（整轮计算完全零打断）。
+  - 重点观测：在小分块（`Bc = 8`）与大分块（`v4` 扩大 `Bc`、SMEM 逼近上限导致缓冲级数受限时）两种场景下，上述三种切法的实际吞吐差距。
