@@ -84,9 +84,7 @@ def make_attn_config(
     k_layout = TileLayout(
         S[(inner_stage, 8, 2, 4, 2) : (4, 4 @ laneid, 2, 1 @ laneid, 1)]
     )
-    v_layout = TileLayout(
-        S[(inner_stage, 4, 2, 8) : (2, 1 @ laneid, 1, 4 @ laneid)]
-    )
+    v_layout = TileLayout(S[(inner_stage, 4, 2, 8) : (2, 1 @ laneid, 1, 4 @ laneid)])
     qk_layout = TileLayout(S[(2, 8, 4, 2) : (2, 4 @ laneid, 1 @ laneid, 1)])
     # 同一行的元素分布在相邻 4 个 lane，逐行规约结果在组内复制。
     row_stat_layout = TileLayout(S[(2, 8) : (1, 4 @ laneid)] + R[4 : 1 @ laneid])
@@ -161,11 +159,15 @@ class FlashAttnState:
         """在 pool.commit() 之后分配常驻寄存器与中间累加片段。"""
         cfg = self.cfg
 
-        self.q = T.alloc_local((Q_TILE_M, cfg.D), "float16", layout=cfg.q_layout, align=4)
+        self.q = T.alloc_local(
+            (Q_TILE_M, cfg.D), "float16", layout=cfg.q_layout, align=4
+        )
         self.q_local = self.q.local(cfg.q_reg_cp_turns, 8)
         self.q_cp_view = self.q_local.view("uint32")
 
-        self.res = T.alloc_local((Q_TILE_M, cfg.D), "float32", layout=cfg.res_layout, align=4)
+        self.res = T.alloc_local(
+            (Q_TILE_M, cfg.D), "float32", layout=cfg.res_layout, align=4
+        )
         self.res_local = self.res.local(cfg.res_tiles, 4)
 
         self.k = T.alloc_local(
@@ -186,23 +188,35 @@ class FlashAttnState:
         self.v_local = self.v.local(self.inner_stage, 2)
         self.v_b32_view = self.v_local.view("uint32")
 
-        self.qk = T.alloc_local((MMA_M, MMA_N), "float32", layout=cfg.qk_layout, align=4)
+        self.qk = T.alloc_local(
+            (MMA_M, MMA_N), "float32", layout=cfg.qk_layout, align=4
+        )
         self.qk_local_view = self.qk.local(4)
         self.qk_acc_view = self.qk.local(4)
 
-        self.qk_row_max = T.alloc_local((Q_TILE_M, 1), "float32", layout=cfg.row_stat_layout, align=4)
+        self.qk_row_max = T.alloc_local(
+            (Q_TILE_M, 1), "float32", layout=cfg.row_stat_layout, align=4
+        )
         self.qk_row_max_local = self.qk_row_max.local()
 
-        self.qk_row_max_diff = T.alloc_local((Q_TILE_M, 1), "float32", layout=cfg.row_stat_layout, align=4)
+        self.qk_row_max_diff = T.alloc_local(
+            (Q_TILE_M, 1), "float32", layout=cfg.row_stat_layout, align=4
+        )
         self.qk_row_max_diff_local = self.qk_row_max_diff.local(2)
 
-        self.curr_qk_row_max = T.alloc_local((Q_TILE_M, 1), "float32", layout=cfg.row_stat_layout, align=4)
+        self.curr_qk_row_max = T.alloc_local(
+            (Q_TILE_M, 1), "float32", layout=cfg.row_stat_layout, align=4
+        )
         self.curr_qk_row_max_local = self.curr_qk_row_max.local(2)
 
-        self.qk_row_sum = T.alloc_local((Q_TILE_M, 1), "float32", layout=cfg.row_stat_layout, align=4)
+        self.qk_row_sum = T.alloc_local(
+            (Q_TILE_M, 1), "float32", layout=cfg.row_stat_layout, align=4
+        )
         self.qk_row_sum_local = self.qk_row_sum.local()
 
-        self.attn = T.alloc_local((MMA_M, MMA_N), "float16", layout=cfg.attn_tile_layout, align=4)
+        self.attn = T.alloc_local(
+            (MMA_M, MMA_N), "float16", layout=cfg.attn_tile_layout, align=4
+        )
         self.attn_local = self.attn.local(4)
         self.attn_b32_view = self.attn_local.view("uint32")
 
@@ -212,14 +226,18 @@ class FlashAttnState:
         for i in T.unroll(2):  # pyright: ignore[reportGeneralTypeIssues]
             self.qk_row_max_local[i] = T.float32(float("-inf"))
             self.qk_row_sum_local[i] = T.float32(0.0)
-        for tile in T.unroll(self.cfg.res_tiles):  # pyright: ignore[reportGeneralTypeIssues]
+        for tile in T.unroll(
+            self.cfg.res_tiles
+        ):  # pyright: ignore[reportGeneralTypeIssues]
             for i in T.unroll(4):  # pyright: ignore[reportGeneralTypeIssues]
                 self.res_local[tile, i] = T.float32(0.0)
 
     @T.inline
     def load_q_to_reg(self, warp_row):
         """将当前 warp 负责的 Q tile [16, D] 直接加载到常驻寄存器。"""
-        for tile in T.unroll(self.cfg.q_tiles):  # pyright: ignore[reportGeneralTypeIssues]
+        for tile in T.unroll(
+            self.cfg.q_tiles
+        ):  # pyright: ignore[reportGeneralTypeIssues]
             for i in T.unroll(8):  # pyright: ignore[reportGeneralTypeIssues]
                 row = warp_row + self.lane_id // 4 + (i // 2 % 2) * 8
                 col = tile * MMA_K + (i // 4) * 8 + (self.lane_id % 4) * 2 + i % 2
@@ -228,7 +246,9 @@ class FlashAttnState:
     @T.inline
     def store_res_to_gmem(self, warp_row):
         """将归一化后的 FP32 输出累加器转为 FP16 写回全局内存。"""
-        for tile in T.unroll(self.cfg.res_tiles):  # pyright: ignore[reportGeneralTypeIssues]
+        for tile in T.unroll(
+            self.cfg.res_tiles
+        ):  # pyright: ignore[reportGeneralTypeIssues]
             for i in T.unroll(4):  # pyright: ignore[reportGeneralTypeIssues]
                 row = warp_row + self.lane_id // 4 + (i // 2) * 8
                 col = tile * MMA_N + (self.lane_id % 4) * 2 + i % 2
@@ -272,7 +292,9 @@ class FlashAttnState:
         for i in T.unroll(4):  # pyright: ignore[reportGeneralTypeIssues]
             self.qk_local_view[i] = T.float32(0.0)
 
-        for s in T.unroll(self.inner_stage - 1):  # pyright: ignore[reportGeneralTypeIssues]
+        for s in T.unroll(
+            self.inner_stage - 1
+        ):  # pyright: ignore[reportGeneralTypeIssues]
             if s < self.cfg.q_tiles:
                 T.warp.copy(
                     self.k[s, 0:8, 0:MMA_K],
@@ -280,14 +302,18 @@ class FlashAttnState:
                     dispatch="ldstmatrix",
                 )
 
-        for ki in T.unroll(self.cfg.q_tiles):  # pyright: ignore[reportGeneralTypeIssues]
+        for ki in T.unroll(
+            self.cfg.q_tiles
+        ):  # pyright: ignore[reportGeneralTypeIssues]
             pre_k: T.let = ki + self.inner_stage - 1
             pre_s: T.let = pre_k % self.inner_stage
 
             if pre_k < self.cfg.q_tiles:
                 T.warp.copy(
                     self.k[pre_s, 0:8, 0:MMA_K],
-                    self.k_smem[out_stage, 0:8, (pre_k * MMA_K) : ((pre_k + 1) * MMA_K)],
+                    self.k_smem[
+                        out_stage, 0:8, (pre_k * MMA_K) : ((pre_k + 1) * MMA_K)
+                    ],
                     dispatch="ldstmatrix",
                 )
 
@@ -355,12 +381,16 @@ class FlashAttnState:
         for r in T.unroll(2):  # pyright: ignore[reportGeneralTypeIssues]
             alpha = T.exp(-self.qk_row_max_diff_local[r])
             self.qk_row_sum_local[r] *= alpha
-            for i in T.unroll(self.cfg.res_tiles):  # pyright: ignore[reportGeneralTypeIssues]
+            for i in T.unroll(
+                self.cfg.res_tiles
+            ):  # pyright: ignore[reportGeneralTypeIssues]
                 self.res_local[i, r * 2] *= alpha
                 self.res_local[i, r * 2 + 1] *= alpha
 
         for i in T.unroll(4):  # pyright: ignore[reportGeneralTypeIssues]
-            self.qk_acc_view[i] = T.exp(self.qk_acc_view[i] - self.qk_row_max_local[i // 2])
+            self.qk_acc_view[i] = T.exp(
+                self.qk_acc_view[i] - self.qk_row_max_local[i // 2]
+            )
 
         for i in T.unroll(2):  # pyright: ignore[reportGeneralTypeIssues]
             s = self.qk_acc_view[i * 2] + self.qk_acc_view[i * 2 + 1]
@@ -380,7 +410,9 @@ class FlashAttnState:
     @T.inline
     def mma_attn_v(self, out_stage):
         """内层双缓冲 ldmatrix + mma.m16n8k8 计算 RES += P_tile @ V_tile ([16, D])。"""
-        for s in T.unroll(self.inner_stage - 1):  # pyright: ignore[reportGeneralTypeIssues]
+        for s in T.unroll(
+            self.inner_stage - 1
+        ):  # pyright: ignore[reportGeneralTypeIssues]
             if s < self.cfg.res_tiles:
                 T.warp.copy(
                     self.v[s, 0:8, 0:MMA_N],
@@ -388,14 +420,18 @@ class FlashAttnState:
                     dispatch="ldstmatrix",
                 )
 
-        for n in T.unroll(self.cfg.res_tiles):  # pyright: ignore[reportGeneralTypeIssues]
+        for n in T.unroll(
+            self.cfg.res_tiles
+        ):  # pyright: ignore[reportGeneralTypeIssues]
             pre_n: T.let = n + self.inner_stage - 1
             pre_s: T.let = pre_n % self.inner_stage
 
             if pre_n < self.cfg.res_tiles:
                 T.warp.copy(
                     self.v[pre_s, 0:8, 0:MMA_N],
-                    self.v_smem[out_stage, 0:8, (pre_n * MMA_N) : ((pre_n + 1) * MMA_N)],
+                    self.v_smem[
+                        out_stage, 0:8, (pre_n * MMA_N) : ((pre_n + 1) * MMA_N)
+                    ],
                     dispatch="ldstmatrix",
                 )
 
@@ -424,7 +460,9 @@ class FlashAttnState:
         alpha_0 = 1 / self.qk_row_sum_local[0]
         alpha_1 = 1 / self.qk_row_sum_local[1]
 
-        for i in T.unroll(self.cfg.res_tiles):  # pyright: ignore[reportGeneralTypeIssues]
+        for i in T.unroll(
+            self.cfg.res_tiles
+        ):  # pyright: ignore[reportGeneralTypeIssues]
             self.res_local[i, 0] *= alpha_0
             self.res_local[i, 1] *= alpha_0
             self.res_local[i, 2] *= alpha_1
