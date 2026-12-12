@@ -171,7 +171,15 @@ def flash_attention_v4(M: int, N: int, D: int, outer_stage: int = OUTER_STAGE):
                 cta_row = block * CTA_ROWS
                 warp_row = cta_row + warp_id * Q_TILE_M
 
+                state.Load_q_to_smem(cta_row)  # 加载到 smem
+                T.ptx.cp_async.commit_group()
+
+                # Q在途，清理输出寄存器。
                 state.reset_tile_state()
+
+                T.ptx.cp_async.wait_group(0)
+                T.cuda.cta_sync()
+                state.load_q_to_reg()
 
                 # ==============================================================
                 # TODO [关键位置 A]：替换原 v3e 的 state.load_q_to_reg(warp_row)
