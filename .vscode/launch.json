@@ -2,6 +2,37 @@
   "version": "0.2.0",
   "configurations": [
     {
+      "name": "TileLang：bug-1205 Python + C++ (macOS)",
+      "type": "lldb",
+      "request": "launch",
+      "program": "${workspaceFolder}/.venv/tilelang/bin/python",
+      "args": [
+        "${workspaceFolder}/.vscode/tilelang_mixed_debug.py",
+        "${workspaceFolder}/tilelang-demo/bug-1205.py"
+      ],
+      "cwd": "${workspaceFolder}",
+      "env": { "TILELANG_DISABLE_CACHE": "1" },
+      "terminal": "console",
+      "initCommands": [
+        "command script import \"${workspaceFolder}/.vscode/tilelang_lldb.py\""
+      ],
+      "preLaunchTask": "TileLang: 极速增量编译",
+      "serverReadyAction": {
+        "pattern": "TileLang Python debugger ready",
+        "action": "startDebugging",
+        "name": "TileLang：连接 Python 断点",
+        "killOnServerStop": true
+      }
+    },
+    {
+      "name": "TileLang：连接 Python 断点",
+      "type": "debugpy",
+      "request": "attach",
+      "connect": { "host": "127.0.0.1", "port": 5678 },
+      "justMyCode": false,
+      "presentation": { "hidden": true }
+    },
+    {
       "name": "TileLang C++：1205 归约 lowering",
       "type": "cppdbg",
       "request": "launch",

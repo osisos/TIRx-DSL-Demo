@@ -2,13 +2,24 @@
   "version": "2.0.0",
   "tasks": [
     {
-      "label": "TileLang: 极速增量编译 (Ninja libtilelang.so)",
+      "label": "TileLang: 极速增量编译",
       "type": "shell",
       "command": "/home/kael/miniconda3/envs/tilelang/bin/python",
       "args": [
         "${workspaceFolder}/.vscode/tilelang_build_helper.py",
         "incremental"
       ],
+      "osx": {
+        "command": "/opt/homebrew/bin/cmake",
+        "args": [
+          "--build",
+          "${workspaceFolder:tilelang-src (编译器源码)}/build/mle-macos",
+          "--target",
+          "tilelang",
+          "--parallel",
+          "4"
+        ]
+      },
       "group": {
         "kind": "build",
         "isDefault": true
