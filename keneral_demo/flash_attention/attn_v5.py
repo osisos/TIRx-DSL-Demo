@@ -347,31 +347,41 @@ class FlashAttnState:
 
     @T.inline
     def mma_attn_v(self, out_stage):
-        """TODO 4: 计算 RES[16, D] += P[16, bc] @ V[bc, D]（升级为满吞吐 m16n8k16！）。
-        提示：
-        - 沿 n in T.unroll(self.cfg.res_tiles) 双缓冲预取：
-          T.warp.copy(self.v[s, 0:bc, 0:MMA_N], self.v_smem[out_stage, 0:bc, (n*MMA_N):((n+1)*MMA_N)], dispatch="ldstmatrix")
-        - 调用 T.warp.gemm(
-              self.res[0:MMA_M, (n*MMA_N):((n+1)*MMA_N)],
-              self.attn[0:MMA_M, 0:bc],
-              self.v[s, 0:bc, 0:MMA_N],
-              self.res[0:MMA_M, (n*MMA_N):((n+1)*MMA_N)],
-              beta=1.0,
-          )
-        """
-        # pass
-        bc = T.meta_var(self.cfg.bc)
-        kv_tiles = T.meta_var(bc // MMA_K)
+        # [16, bc] @ [bc, D]
 
-        T.warp.zero(self.cfg.bc)
+        bc = T.meta_var(self.cfg.bc)
+        D = T.meta_var(self.cfg.D)
+        res_tiles = T.meta_var(self.cfg.res_tiles)
 
         for s in T.unroll(self.inner_stage - 1):
-            if s < self.cfg.q_tiles:
+            if s < res_tiles:
                 T.warp.copy(
-                    self.v[s, 0:bc, 0:MMA_K],
-                    self.v_smem[out_stage, 0:bc, (s * MMA_K) : ((s + 1) * MMA_K)],
+                    self.v[s, 0:bc, 0:MMA_N],
+                    self.v_smem[out_stage, 0:bc, (s * MMA_N) : ((s + 1) * MMA_N)],
                     dispatch="ldstmatrix",
                 )
+
+        for ki in T.unroll(res_tiles):
+            pre_k: T.let = ki + self.inner_stage - 1
+            pre_s: T.let = pre_k % self.inner_stage
+
+            if pre_k < res_tiles:
+                T.warp.copy(
+                    self.v[pre_s, 0:bc, 0:MMA_N],
+                    self.v_smem[
+                        out_stage, 0:bc, (pre_k * MMA_N) : ((pre_k + 1) * MMA_N)
+                    ],
+                    dispatch="ldstmatrix",
+                )
+
+            s: T.let = ki % self.inner_stage
+            T.warp.gemm(
+                self.res[0:MMA_M, (ki * MMA_N) : ((ki + 1) * MMA_N)],
+                self.attn[0:MMA_M, 0:bc],
+                self.v[s, 0:bc, 0:MMA_N],
+                self.res[0:MMA_M, (ki * MMA_N) : ((ki + 1) * MMA_N)],
+                beta=1.0,
+            )
 
     @T.inline
     def causal_mask(self, q_idx, kv_idx):
@@ -381,15 +391,202 @@ class FlashAttnState:
         - j in T.unroll(self.cfg.cols_per_lane): k_ = kv_idx + (j // 2) * 8 + (self.lane_id % 4) * 2 + (j % 2)
         """
         # pass
+        # 跳过
+        if kv_idx + self.cfg.bc > q_idx:
+            q_base = q_idx + (self.lane_id // 4)
+            k_base = kv_idx + (self.lane_id % 4) * 2
+
+            for r in T.unroll(2):
+                q_ = q_base + r * 8  # 行
+                for j in T.unroll(self.cfg.cols_per_lane):
+                    k_ = k_base + (j // 2) * 8 + (j % 2)
+                    if q_ < k_:
+                        self.qk_local[r, j] = T.float32(float("-inf"))
 
     @T.inline
     def online_softmax(self):
-        """TODO 3: Online Softmax 更新并写入 self.attn_local[r, j] = T.float16(self.qk_local[r, j])。
-        提示：
-        - 与 attn_common.py 逻辑完全一致，区别仅在于线程内每行有 cols_per_lane (= 2 * nb) 个元素而非 2 个；
-        - 先对每行 r 的 cols_per_lane 个元素乘 softmax_scale 并求线程内局部 max -> 4-lane shuffle_xor 求整行 max；
-        - 更新 qk_row_max_local[r]、按 alpha 重缩放 qk_row_sum_local[r] 与 res_local；
-        - 对每行 cols_per_lane 个元素算 exp(x - row_max) 并求线程内局部和 -> 4-lane shuffle_xor 累加到 qk_row_sum_local[r]；
-        - 最后逐元素转为 float16 存入 self.attn_local[r, j]。
-        """
-        # pass
+        """TODO 3: Online Softmax 更新并写入 self.attn_local[r, j] = T.float16(self.qk_local[r, j])。"""
+        cols_per_lane = T.meta_var(self.cfg.cols_per_lane)
+
+        # 1. 乘 softmax_scale，并求当前线程在每行 r 上的局部最大值
+        for r in T.unroll(2):
+            for j in T.unroll(cols_per_lane):
+                self.qk_local[r, j] *= T.float32(self.cfg.softmax_scale)
+
+            self.curr_qk_row_max_local[r] = self.qk_local[r, 0]
+            for j in T.unroll(cols_per_lane - 1):
+                self.curr_qk_row_max_local[r] = T.max(
+                    self.curr_qk_row_max_local[r], self.qk_local[r, j + 1]
+                )
+
+        # 2. 相邻 4 个 lane 蝶形归约 (xor 1, xor 2)，求整行最大值并在 4 个 lane 内复制 4 份
+        for st in T.unroll(2):
+            for r in T.unroll(2):
+                self.curr_qk_row_max_local[r] = T.max(
+                    self.curr_qk_row_max_local[r],
+                    T.tvm_warp_shuffle_xor(
+                        T.uint32(0xFFFFFFFF),
+                        self.curr_qk_row_max_local[r],
+                        1 << st,
+                        4,
+                        32,
+                    ),
+                )
+
+        # 3. 更新全局行最大值 m_new = max(m_old, m_curr)，记录差值 max(0, m_curr - m_old)
+        for r in T.unroll(2):
+            z = self.curr_qk_row_max_local[r] - self.qk_row_max_local[r]
+            self.qk_row_max_diff_local[r] = T.max(T.float32(0.0), z)
+            self.qk_row_max_local[r] = T.max(
+                self.qk_row_max_local[r], self.curr_qk_row_max_local[r]
+            )
+
+        # 4. 按 alpha = exp(m_old - m_new) 重缩放历史行指数和与输出累加器 res_local
+        for r in T.unroll(2):
+            alpha = T.exp(-self.qk_row_max_diff_local[r])
+            self.qk_row_sum_local[r] *= alpha
+            for i in T.unroll(self.cfg.res_tiles):
+                self.res_local[i, r * 2] *= alpha
+                self.res_local[i, r * 2 + 1] *= alpha
+
+        # 5. 计算 exp(x - m_new)，线程内局部求和 + 4-lane shuffle_xor 累加到 qk_row_sum_local
+        for r in T.unroll(2):
+            for j in T.unroll(cols_per_lane):
+                self.qk_local[r, j] = T.exp(
+                    self.qk_local[r, j] - self.qk_row_max_local[r]
+                )
+
+            s = self.qk_local[r, 0]
+            for j in T.unroll(cols_per_lane - 1):
+                s = s + self.qk_local[r, j + 1]
+
+            for st in T.unroll(2):
+                s = s + T.tvm_warp_shuffle_xor(
+                    T.uint32(0xFFFFFFFF),
+                    s,
+                    1 << st,
+                    4,
+                    32,
+                )
+            self.qk_row_sum_local[r] += s
+
+        # 6. 转为 float16 写入 self.attn_local，供后续 mma_attn_v 使用
+        for r in T.unroll(2):
+            for j in T.unroll(cols_per_lane):
+                self.attn_local[r, j] = T.float16(self.qk_local[r, j])
+
+
+def flash_attention_v5(
+    M: int,
+    N: int,
+    D: int,
+    bc: int = BC_DEFAULT,
+    outer_stage: int = OUTER_STAGE,
+    inner_stage: int = INNER_STAGE,
+):
+    cfg = make_attn_config_v5(
+        M, N, D, bc=bc, outer_stage=outer_stage, inner_stage=inner_stage
+    )
+
+    @T.prim_func
+    def kernel(
+        QGMEM: T.Buffer((M, D), "float16"),
+        KGMEM: T.Buffer((N, D), "float16"),
+        VGMEM: T.Buffer((N, D), "float16"),
+        OGMEM: T.Buffer((M, D), "float16"),
+    ):
+        T.device_entry()
+
+        bx = T.cta_id([BLOCK_CNT])
+        warp_id = T.warp_id([WARP_PER_CTA])
+        lane_id = T.lane_id([32])
+
+        # --- 1. 共享内存分配（Q 与 K/V 分时复用同一段物理偏移） ---
+        pool = T.SMEMPool()
+        state = FlashAttnState(
+            cfg,
+            pool,
+            QGMEM,
+            KGMEM,
+            VGMEM,
+            OGMEM,
+            warp_id,
+            lane_id,
+            outer_stage=outer_stage,
+            inner_stage=inner_stage,
+        )
+        pool.commit()
+        T.cuda.cta_sync()
+
+        # --- 2. 寄存器片段分配 ---
+        state.alloc_registers()
+
+        # --- 3. FlashAttention 主干流水线（尾部单次 cta_sync） ---
+        @T.inline
+        def Flash_Attention(cta_q_idx):
+            kv_len = cta_q_idx + CTA_ROWS
+            main_turns = kv_len // bc
+            q_idx = cta_q_idx + warp_id * Q_TILE_M
+
+            # 预热：发起前 outer_stage 轮 (K, V) 成对异步加载
+            for s in T.unroll(outer_stage):
+                if s < main_turns:
+                    kv_idx = s * bc
+                    state.load_k_to_smem(s, kv_idx)
+                    state.load_v_to_smem(s, kv_idx)
+                T.ptx.cp_async.commit_group()
+
+            # 等待第 0 组 (K[0], V[0]) 就绪，保留 outer_stage - 1 组在途
+            T.ptx.cp_async.wait_group(outer_stage - 1)
+            T.cuda.cta_sync()
+
+            # 主循环：连续计算零打断，尾部单次 cta_sync
+            for i in range(main_turns):
+                s = i % outer_stage
+                kv_idx = i * bc
+
+                if kv_idx < q_idx + Q_TILE_M:
+                    state.mma_q_k(s)
+                    state.causal_mask(q_idx, kv_idx)
+                    state.online_softmax()
+                    state.mma_attn_v(s)
+
+                T.ptx.cp_async.wait_group(outer_stage - 2)
+                T.cuda.cta_sync()
+
+                next_kv = i + outer_stage
+                next_row_offset = next_kv * bc
+                if next_kv < main_turns:
+                    state.load_k_to_smem(s, next_row_offset)
+                    state.load_v_to_smem(s, next_row_offset)
+                T.ptx.cp_async.commit_group()
+
+            # 排空尾部空 commit_group，保持 Persistent 下一轮 turn 队列干净
+            T.ptx.cp_async.wait_group(0)
+
+        # --- 4. Persistent CTA 分块调度 ---
+        for turn in range(T.ceildiv(M // CTA_ROWS, BLOCK_CNT)):
+            block = turn * BLOCK_CNT + bx
+            if block < M // CTA_ROWS:
+                cta_row = block * CTA_ROWS
+                warp_row = cta_row + warp_id * Q_TILE_M
+
+                state.load_q_to_smem(cta_row)
+                T.ptx.cp_async.commit_group()
+
+                state.reset_tile_state()
+
+                T.ptx.cp_async.wait_group(0)
+                T.cuda.cta_sync()
+                state.load_q_to_reg()
+                T.cuda.cta_sync()
+
+                Flash_Attention(cta_row)
+                state.normalize_res()
+                state.store_res_to_gmem(warp_row)
+
+    return kernel
+
+
+# 兼容 verify_attention_v1 的入口命名
+flash_attention_v1 = flash_attention_v5
