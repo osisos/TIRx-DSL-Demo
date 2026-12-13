@@ -4,6 +4,7 @@ v5: 扩大 Bc (K/V 分块高度从 8 扩展到 16 / 32 / 64，默认 32)，
 """
 
 from dataclasses import dataclass
+from math import e, log2
 
 from tvm.backend.cuda.tile_primitive.tma_utils import SwizzleMode, mma_shared_layout
 from tvm.tirx import script as T
@@ -149,6 +150,8 @@ class FlashAttnState:
         lane_id,
         outer_stage: int = OUTER_STAGE,
         inner_stage: int = INNER_STAGE,
+        *,
+        use_exp2: bool = False,
     ):
         self.cfg = cfg
         self.qgmem = qgmem
@@ -159,6 +162,11 @@ class FlashAttnState:
         self.lane_id = lane_id
         self.outer_stage = outer_stage
         self.inner_stage = inner_stage
+        self.exp = T.exp2 if use_exp2 else T.exp
+        # exp(x) = exp2(x * log2(e))。把换底常数折入缩放，使行最大值和分数使用同一底数。
+        self.softmax_scale = (
+            cfg.softmax_scale * log2(e) if use_exp2 else cfg.softmax_scale
+        )
 
         # --- SMEM 分配：k_smem + v_smem 与 q_smem 分时共享同一段物理偏移 ---
         base_offset = pool.offset
@@ -411,7 +419,7 @@ class FlashAttnState:
         # 1. 乘 softmax_scale，并求当前线程在每行 r 上的局部最大值
         for r in T.unroll(2):
             for j in T.unroll(cols_per_lane):
-                self.qk_local[r, j] *= T.float32(self.cfg.softmax_scale)
+                self.qk_local[r, j] *= T.float32(self.softmax_scale)
 
             self.curr_qk_row_max_local[r] = self.qk_local[r, 0]
             for j in T.unroll(cols_per_lane - 1):
@@ -441,18 +449,18 @@ class FlashAttnState:
                 self.qk_row_max_local[r], self.curr_qk_row_max_local[r]
             )
 
-        # 4. 按 alpha = exp(m_old - m_new) 重缩放历史行指数和与输出累加器 res_local
+        # 4. 对 m_old - m_new 取指数，重缩放历史行指数和与输出累加器 res_local
         for r in T.unroll(2):
-            alpha = T.exp(-self.qk_row_max_diff_local[r])
+            alpha = self.exp(-self.qk_row_max_diff_local[r])
             self.qk_row_sum_local[r] *= alpha
             for i in T.unroll(self.cfg.res_tiles):
                 self.res_local[i, r * 2] *= alpha
                 self.res_local[i, r * 2 + 1] *= alpha
 
-        # 5. 计算 exp(x - m_new)，线程内局部求和 + 4-lane shuffle_xor 累加到 qk_row_sum_local
+        # 5. 对 x - m_new 取指数，再通过局部求和及 4-lane shuffle_xor 累加到 qk_row_sum_local
         for r in T.unroll(2):
             for j in T.unroll(cols_per_lane):
-                self.qk_local[r, j] = T.exp(
+                self.qk_local[r, j] = self.exp(
                     self.qk_local[r, j] - self.qk_row_max_local[r]
                 )
 
@@ -483,6 +491,8 @@ def flash_attention_v5(
     bc: int = BC_DEFAULT,
     outer_stage: int = OUTER_STAGE,
     inner_stage: int = INNER_STAGE,
+    *,
+    use_exp2: bool = False,
 ):
     cfg = make_attn_config_v5(
         M, N, D, bc=bc, outer_stage=outer_stage, inner_stage=inner_stage
@@ -514,6 +524,7 @@ def flash_attention_v5(
             lane_id,
             outer_stage=outer_stage,
             inner_stage=inner_stage,
+            use_exp2=use_exp2,
         )
         pool.commit()
         T.cuda.cta_sync()
@@ -590,3 +601,52 @@ def flash_attention_v5(
 
 # 兼容 verify_attention_v1 的入口命名
 flash_attention_v1 = flash_attention_v5
+
+
+"""
+================================================================================
+v5 (扩大 Bc=32 + 全满吞吐 m16n8k16 + Q/KV SMEM 分时复用：突破 58.35 TFLOPS) 实测记录与结论
+硬件环境：NVIDIA GeForce RTX 4070 Ti SUPER (66 SMs, SM89 / Ada, FP16 TC 峰值 ~88.2 TFLOPS)
+================================================================================
+
+1. v5 核心架构升级
+   - K/V 分块高度参数化扩展：从 Bc = 8 升级为 16 的倍数（16 / 32 / 64，默认 Bc = 32）。
+   - PV GEMM 满吞吐升级：摆脱 Bc = 8 下 m16n8k8 的半吞吐限制，V 片段通过 v_layout 自动派发
+     ldmatrix.sync.aligned.m8n8.x4.trans，使 QK 与 PV 双双跑在满吞吐 mma.sync.aligned.m16n8k16。
+   - Q / KV 共享内存分时复用：q_smem [64, D] 与 (k_smem + v_smem) [S, Bc, D] 共享同一段物理偏移，
+     Q 经 GMEM -> SMEM (cp.async) -> Reg (ldmatrix) 常驻寄存器后，同一块 SMEM 无缝切换给 K/V 流水线。
+   - 外层开销摊薄 4 倍（Bc: 8 -> 32）：主循环轮数减少 4 倍，连带将每轮的尾部 cta_sync 栅栏、
+     Online Softmax 的 4-lane shuffle_xor 归约、以及历史累加器 res_local *= alpha 的重缩放次数全部砍掉 75%。
+
+2. 正确性校验与编译资源（ptxas -v）
+   - 数值验证：bc in {16, 32, 64} 下的 random / zero_q_prefix_mean / zero_v / constant_v /
+     large_logits / increasing_row_max 六类用例（含非方阵 64x80 / 64x96 / 64x128、D=256 以及
+     跨轮次 Persistent 调度 4288x4288x128）全部一次通过（max_abs_error <= 1.72e-3）。
+   - 硬件共享内存边界：当 bc = 64, D = 256, outer_stage = 2 时，动态 SMEM 需求为
+     2 * 2 * 64 * 256 * 2B = 128 KiB，超出 Ada SM89 单 CTA 99 KiB 硬件上限；D = 256 应使用默认 bc = 32（64 KiB）。
+   - 寄存器与 Spill（ptxas -v）：
+     * D = 128, Bc = 32, S = 2：183 registers, 1 barrier, 0 bytes stack frame, 0 bytes spill。
+     * D = 128, Bc = 32, S = 3：186 registers, 1 barrier, 0 bytes stack frame, 0 bytes spill。
+     * D = 256, Bc = 32, S = 2：255 registers（触及单线程 255 上限，轻微 spill 80B store / 76B load）。
+
+3. GPU 实测耗时与吞吐对比（time_evaluator 中位数）
+   Shape (M, N, D)   | v3e_3 (Bc=8)       | v4b_2 (Bc=8)       | v5_2 (Bc=32, S=2)  | v5_3 (Bc=32, S=3)  | v5 最优提升
+   ------------------+--------------------+--------------------+--------------------+--------------------+-----------------------------
+   ( 4096, 4096,128) | 0.245 ms (17.53 TF)| 0.196 ms (21.87 TF)| 0.133 ms (32.20 TF)| 0.131 ms (32.88 TF)| +50.3% vs v4b_2 (+48.1% vs v3e_2 0.222ms)
+   ( 8192, 8192,128) | 0.520 ms (33.29 TF)| 0.698 ms (24.63 TF)| 0.392 ms (43.81 TF)| 0.386 ms (44.48 TF)| +80.6% vs v4b_2 (+33.6% vs v3e_3)
+   (16384,16384,128) | 1.712 ms (40.30 TF)| 2.283 ms (30.10 TF)| 1.178 ms (58.35 TF)| 1.267 ms (54.26 TF)| +93.9% vs v4b_2 (+44.8% vs v3e_3)
+   ( 8192, 8192,256) | 0.843 ms (41.07 TF)| 0.918 ms (37.42 TF)| 0.754 ms (45.58 TF)|        —           | +21.8% vs v4b_2 (+11.0% vs v3e_3)
+
+4. 核心微架构结论
+   (1) 为什么 Bc 从 8 扩到 32 能从 40.3 TFLOPS 跃升至 58.35 TFLOPS（达 RTX 4070 Ti SUPER 峰值 66%）：
+       * Tensor Core 指令有效率翻倍：PV 从 m16n8k8 升级为 m16n8k16，单条 HMMA 完成的计算量翻倍；
+       * 计算/非计算比（HMMA vs 非 Tensor Core 指令）大幅改善：每次迭代内连续发射 64 条 m16n8k16
+         （QK 32 条 + PV 32 条，D=128），而昂贵的跨线程归约（SHFL.XOR）、整组 res 累加器缩放（FMUL）
+         与 CTA 同步（BAR.SYNC）频率均降为原来的 1/4。
+   (2) 为什么在 16384x16384x128 长序列下 S = 2 (58.35 TF) 反超 S = 3 (54.26 TF)：
+       * 183~186 regs/thread * 128 threads ≈ 23.5K regs/CTA，在 SM89 (64K regs/SM) 下两者驻留度均为 2 CTAs/SM；
+       * Bc = 32 单步计算窗口已扩大 4 倍（64 条 HMMA + Softmax），S = 2（计算当前拍的同时后台预取下一拍 16 KiB K+V）
+         的计算跑道已足够掩盖 DRAM/L2 延迟；
+       * S = 2 单 SM 仅占 2 * 32 = 64 KiB SMEM（留出 64 KiB L1 Cache），且 `i % 2` 为单周期位与 `& 1`；
+         而 S = 3 单 SM 占 96 KiB SMEM（挤压 L1 Cache 至 32 KiB）并引入 `i % 3` 整数乘法取模开销，得不偿失。
+"""
