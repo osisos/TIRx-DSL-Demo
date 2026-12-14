@@ -1,7 +1,7 @@
 # FlashAttention (SM89 / Ada) 从零手写到 82 TFLOPS 完整优化迭代录
 
-> **实验硬件**：NVIDIA GeForce RTX 4070 Ti SUPER（66 SMs，Ada Lovelace `sm_89`，48 MiB L2 Cache，显存带宽 672 GB/s；FP16 Tensor Core + FP32 累加标称峰值 `~88.2 TFLOPS`，同机 `cuBLAS` 实测纯 GEMM 峰值 `93.88 TFLOPS`）  
-> **任务定义**：单精度累加 Causal FlashAttention（FP16 输入 `Q, K, V` $\to$ FP32 累加 Online Softmax 与 $P V$ $\to$ FP16 输出 `O`，含主对角线 $k \le q$ 下三角掩码）  
+> **实验硬件**：NVIDIA GeForce RTX 4070 Ti SUPER（66 SMs，Ada Lovelace `sm_89`，48 MiB L2 Cache，显存带宽 672 GB/s；FP16 Tensor Core + FP32 累加标称峰值 `~88.2 TFLOPS`，同机 `cuBLAS` 实测纯 GEMM 峰值 `93.88 TFLOPS`）
+> **任务定义**：单精度累加 Causal FlashAttention（FP16 输入 `Q, K, V` $\to$ FP32 累加 Online Softmax 与 $P V$ $\to$ FP16 输出 `O`，含主对角线 $k \le q$ 下三角掩码）
 > **最终成果**：从初版 `v1` 的 **`23.46 TFLOPS`** 一路迭代至 `v6` 的 **`81.97 TFLOPS`**（**总提速 `3.50×`**，达到标称 Tensor Core 峰值的 **`92.9%`**、同机 cuBLAS 纯矩阵乘的 **`87.3%`**、以及多 Head 满载下 PyTorch 官方 CUTLASS FlashAttention-2 极限吞吐的 **`96.7%`**）。
 
 ---
@@ -70,9 +70,9 @@ $$l_{\text{new}} = \alpha \cdot l_{\text{old}} + \text{rowsum}(\tilde{P}), \quad
 
 ### 第三代：`v3` 系列（[attn_v3.py](file:///home/kael/src/github.com/osisos/TIRx-DSL-Demo/keneral_demo/flash_attention/attn_v3.py) ~ [attn_v3e.py](file:///home/kael/src/github.com/osisos/TIRx-DSL-Demo/keneral_demo/flash_attention/attn_v3e.py)）—— 硬件计数器破局与“计算链零打断”定律
 这一代带来了两次质的飞跃，并彻底回答了“同步该切在哪”的微架构命题：
-1. **飞跃一：硬件 `cp.async.wait_group` + `cta_sync` 全面取代 SMEM `mbarrier`（`v3a / v3b`：从 `24.8` 跳至 `35.75 TFLOPS`）**  
+1. **飞跃一：硬件 `cp.async.wait_group` + `cta_sync` 全面取代 SMEM `mbarrier`（`v3a / v3b`：从 `24.8` 跳至 `35.75 TFLOPS`）**
    SM89 的 4 个 Warp 是同构消费者，根本不需要 Hopper 异构 Producer-Consumer 的 `mbarrier` 自旋轮询。改用 SM 硬件内置计数器 `commit_group / wait_group` 配合单条 `bar.sync`（并在 `if next_kv < main_turns` 外无条件提交空 `commit_group` 以保持 FIFO 队列深度恒定）后，**`304B` 栈帧与每轮 12 条 `LDL/STL` 彻底归零（`0B stack frame, 0B spill`）**，吞吐瞬间暴涨 **`+44%`**！同时 `v3b`（先发 `next_K` 再算 `PV`）击败 `v3c`（先算 `PV` 再发 `next_K`）达 `+11.6%`，实锤了 `cp.async` 必须跨在重计算块之前才能隐藏延迟。
-2. **飞跃二：`v3d`（腰部 1 次同步）vs `v3e`（尾部 1 次同步：冲破 `40.30 ~ 41.07 TFLOPS`）**  
+2. **飞跃二：`v3d`（腰部 1 次同步）vs `v3e`（尾部 1 次同步：冲破 `40.30 ~ 41.07 TFLOPS`）**
    `v3d` 与 `v3e` 的搬运量、计算量、甚至每轮同步指令数（**均仅 1 次 `wait_group` + 1 次 `cta_sync` + 1 次 `commit_group`**）100% 相同，唯一区别是 `cta_sync` 落刀的位置：
    - `v3d` 切在**腰部**（`Softmax` 与 `PV` 之间）：强迫所有管线每轮在腰部彻底排空（Pipeline Drain）并对齐最慢 Warp，`16384×128` 卡在 `35.28 TFLOPS`；
    - `v3e` 移至**尾部**（`QK -> Softmax -> PV` 一口气连跑零打断，尾部一把锁同时兑现 `(K[i],V[i])_FREE` 与 `(K[i+1],V[i+1])_READY`）：保住了 Softmax 尾部 `MUFU.EX2 / F2FP` 与 PV 头部 `ldmatrix` 的**跨管线重叠（Cross-Pipe Overlap）**，解放了 `ptxas` 跨阶段指令重排窗口，并消除了非 2 次幂 $S=3$ 下的第二次 `% 3` 整数除法税，吞吐直接跃升 `+14% ~ +19%`，在 $B_c=8$ 窄分块下双线突破 **`40.30 ~ 41.07 TFLOPS`**！
