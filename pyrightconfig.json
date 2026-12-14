@@ -61,6 +61,7 @@
       "root": "keneral_demo",
       "extraPaths": [
         "/home/kael/dev/compat/tvm026/site-packages",
+        "/home/kael/dev/src/tilelang",
         "/home/kael/miniconda3/envs/tilelang/lib/python3.10/site-packages",
         ".venv/lib/python3.13/site-packages"
       ]
