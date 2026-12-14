@@ -48,10 +48,12 @@ from .builder.ir import decl_buffer as decl_buffer
 from .builder.ir import device_entry as device_entry
 from .builder.ir import evaluate as evaluate
 from .builder.ir import exp as exp
+from .builder.ir import exp2 as exp2
 from .builder.ir import filter as filter
 from .builder.ir import float16 as float16
 from .builder.ir import float32 as float32
 from .builder.ir import func_attr as func_attr
+from .builder.ir import if_then_else as if_then_else
 from .builder.ir import int32 as int32
 from .builder.ir import lane_id as lane_id
 from .builder.ir import let as let
