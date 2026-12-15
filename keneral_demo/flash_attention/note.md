@@ -162,3 +162,12 @@ $$l_{\text{new}} = \alpha \cdot l_{\text{old}} + \text{rowsum}(\tilde{P}), \quad
 4. **分块粒度摊薄铁律（`v3e -> v5`）**：当同步压到极致仍卡瓶颈时，看**计算/非计算指令比**。把 $B_c$ 从 $8$ 扩到 $32$，不仅让 `PV` 用上满吞吐 `m16n8k16`，更将每步固定税（同步、Warp Shuffle、累加器重缩放）一次性砍掉 75%。
 5. **非对称管线与 Amdahl 铁律（`v5c` & `v5d`）**：优化前先分清窄脖子管线（8 cycles/inst 的 Tensor Core 与 4 通道 SFU `MUFU.EX2`）与宽管线（1 cycle/inst 的 FP32 ALU），以及 $O(M^2D)$ 主干与 $O(MD)$ 尾声的权重——只优化宽管线或长序列下的 $O(MD)$ 尾声不会动摇总耗时大盘。
 6. **网格级负载均衡与驻留度铁律（`v6`）**：单核指令雕花到极致后，真正的胜负手在**全卡级调度**——下三角任务必须用**倒序 + 蛇形折返（或动态工作队列 / Split-KV）**消灭长尾 SM 等待，同时确保 Grid 并发度真正喂满硬件允许的多 CTA 驻留（2 CTAs/SM 跨栅栏互补）。
+
+---
+
+## 六、 延伸横评：Triton vs TileLang vs TIRx (`attn_v6`) 编译产物与微架构对比
+
+针对同款单 Head Causal FlashAttention 任务，进一步补齐了 `TileLang` 与 `Triton 3.2` 高性能实现，并导出了 SM89 `TTGIR` 编译快照进行四方同台对称实测与逐行归因，完整推理过程与数据详见：
+- 深度横评报告：[dsl_comparison_note.md](./dsl_comparison_note.md)
+- `Triton` 实现与 `TTGIR` 导出入口：[attn_triton.py](./attn_triton.py)
+- `Triton` SM89 `TTGIR` 对照快照：[attn_triton_64x32_w4s2.sm89.ttgir](./attn_triton_64x32_w4s2.sm89.ttgir)（`warpsPerCTA = [1, 4]` 退化落盘 SMEM） vs [attn_triton_128x64_w8s3.sm89.ttgir](./attn_triton_128x64_w8s3.sm89.ttgir)（`warpsPerCTA = [8, 1]` 寄存器直连）
