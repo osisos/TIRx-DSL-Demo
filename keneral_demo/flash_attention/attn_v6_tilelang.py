@@ -59,7 +59,9 @@ def flash_attn(
 
             scores_scale = T.alloc_fragment((block_M,), accum_dtype)
 
-            logsum = T.alloc_fragment((block_M,), accum_dtype)  # Online Softmax 的累积分母
+            logsum = T.alloc_fragment(
+                (block_M,), accum_dtype
+            )  # Online Softmax 的累积分母
 
             # load Q
             T.copy(Q[bx * block_M : (bx + 1) * block_M, :], Q_shared)
@@ -171,7 +173,9 @@ def lowered_tirx(M=8192, N=8192, D=128):
     func = flash_attn.get_tir(M, N, D)
     target = determine_target(flash_attn.target, return_object=True)
     with target, tvm.transform.PassContext(opt_level=3, config=flash_attn.pass_configs):
-        artifact = tilelang.lower(func, target=target, target_host=flash_attn.target_host)
+        artifact = tilelang.lower(
+            func, target=target, target_host=flash_attn.target_host
+        )
     return artifact.device_mod.script()
 
 

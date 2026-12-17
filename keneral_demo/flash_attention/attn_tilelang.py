@@ -17,8 +17,8 @@ def flash_attention(
     M: int,
     N: int,
     D: int,
-    block_M: int = 64,
-    block_N: int = 32,
+    block_M: int = 64,  # Q K^T 中中间规约维度
+    block_N: int = 32,  #
     num_stages: int = 2,
     threads: int = 128,
 ):
