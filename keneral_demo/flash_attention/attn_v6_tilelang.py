@@ -8,6 +8,7 @@ import tilelang.language as T
     target_host="c",
     pass_configs={
         tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True,
+        # tilelang.PassConfigKey.TL_ENABLE_AGGRESSIVE_SHARED_MEMORY_MERGE: True,
     },
 )
 def flash_attn(
@@ -167,12 +168,14 @@ def flash_attn(
 
 def lowered_tirx(M=8192, N=8192, D=128):
     """Return the device TIRx after TileLang lowering, before CUDA codegen."""
-    from tilelang import tvm
     from tilelang.backend.target import determine_target
+    from tvm.ir.transform import PassContext
+    from tvm.target import Target
 
     func = flash_attn.get_tir(M, N, D)
-    target = determine_target(flash_attn.target, return_object=True)
-    with target, tvm.transform.PassContext(opt_level=3, config=flash_attn.pass_configs):
+    target = determine_target(flash_attn.target or "auto", return_object=True)
+    assert isinstance(target, Target)
+    with target, PassContext(opt_level=3, config=flash_attn.pass_configs):
         artifact = tilelang.lower(
             func, target=target, target_host=flash_attn.target_host
         )
