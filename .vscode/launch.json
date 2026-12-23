@@ -2,7 +2,53 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "TileLang：bug-1205 Python + C++ (macOS)",
+      "name": "TileLang C++：当前 Python 脚本 (Linux SSH / GDB)",
+      "preLaunchTask": "TileLang: 极速增量编译",
+      "type": "cppdbg",
+      "request": "launch",
+      "program": "/home/kael/miniconda3/envs/tilelang/bin/python",
+      "args": [
+        "${file}"
+      ],
+      "stopAtEntry": false,
+      "cwd": "${workspaceFolder}",
+      "environment": [
+        {
+          "name": "GPU_DEV_PROFILE",
+          "value": "tilelang"
+        },
+        {
+          "name": "TILELANG_DISABLE_CACHE",
+          "value": "1"
+        },
+        {
+          "name": "TVM_LOG_DEBUG",
+          "value": "DEFAULT=1"
+        }
+      ],
+      "externalConsole": false,
+      "MIMode": "gdb",
+      "miDebuggerPath": "/usr/bin/gdb",
+      "setupCommands": [
+        {
+          "description": "启用 GDB Pretty-Printing",
+          "text": "-enable-pretty-printing",
+          "ignoreFailures": true
+        },
+        {
+          "description": "允许在 libtilelang.so 尚未 dlopen 前预设 C++ 断点",
+          "text": "set breakpoint pending on",
+          "ignoreFailures": true
+        },
+        {
+          "description": "加载 TVM/TileLang AST 节点打印命令 (ptvm)",
+          "text": "source ${workspaceFolder}/.vscode/tvm_gdb.py",
+          "ignoreFailures": true
+        }
+      ]
+    },
+    {
+      "name": "macOS CodeLLDB：bug-1205 Python + C++",
       "type": "lldb",
       "request": "launch",
       "program": "${workspaceFolder}/.venv/tilelang/bin/python",
@@ -232,51 +278,6 @@
         "TVM_LOG_DEBUG": "DEFAULT=1"
       },
       "justMyCode": false
-    },
-    {
-      "name": "TileLang C++：GDB 直接启动当前脚本 (F5 断点直达 C++ Pass)",
-      "type": "cppdbg",
-      "request": "launch",
-      "program": "/home/kael/miniconda3/envs/tilelang/bin/python",
-      "args": [
-        "${file}"
-      ],
-      "stopAtEntry": false,
-      "cwd": "${workspaceFolder}",
-      "environment": [
-        {
-          "name": "GPU_DEV_PROFILE",
-          "value": "tilelang"
-        },
-        {
-          "name": "TILELANG_DISABLE_CACHE",
-          "value": "1"
-        },
-        {
-          "name": "TVM_LOG_DEBUG",
-          "value": "DEFAULT=1"
-        }
-      ],
-      "externalConsole": false,
-      "MIMode": "gdb",
-      "miDebuggerPath": "/usr/bin/gdb",
-      "setupCommands": [
-        {
-          "description": "启用 GDB Pretty-Printing",
-          "text": "-enable-pretty-printing",
-          "ignoreFailures": true
-        },
-        {
-          "description": "允许在 libtilelang.so 尚未 dlopen 前预设 C++ 断点",
-          "text": "set breakpoint pending on",
-          "ignoreFailures": true
-        },
-        {
-          "description": "加载 TVM/TileLang AST 节点打印命令 (ptvm)",
-          "text": "source ${workspaceFolder}/.vscode/tvm_gdb.py",
-          "ignoreFailures": true
-        }
-      ]
     },
     {
       "name": "TileLang C++：GDB 挂载到运行中 Python (Attach PID 双栈联调)",
