@@ -1,8 +1,8 @@
 """验证逐行最大值归约。
 
 仓库根目录运行：
-    .venv/bin/python -m keneral_demo.reduce.verify_reduce_1000x1000
-    .venv/bin/python -m keneral_demo.reduce.verify_reduce_1000x1000 --run-cuda
+    .venv/bin/python -m kernel_demo.reduce.verify_reduce_1000x1000
+    .venv/bin/python -m kernel_demo.reduce.verify_reduce_1000x1000 --run-cuda
 
 默认只检查 TIRx lowering 和 CUDA 源码生成；--run-cuda 才运行 GPU 数值测试。
 """

@@ -1,7 +1,7 @@
 {
   "include": [
     "tilelang-demo",
-    "keneral_demo"
+    "kernel_demo"
   ],
   "exclude": [
     "**/__pycache__"
@@ -58,7 +58,7 @@
       ]
     },
     {
-      "root": "keneral_demo",
+      "root": "kernel_demo",
       "extraPaths": [
         "/home/kael/dev/compat/tvm026/site-packages",
         "/home/kael/dev/src/tilelang",

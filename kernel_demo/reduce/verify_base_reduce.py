@@ -1,8 +1,8 @@
 """检查两阶段归约；加 --run-cuda 在 GPU 上验证数值。
 
 仓库根目录运行：
-    .venv/bin/python -m keneral_demo.reduce.verify_base_reduce
-    .venv/bin/python -m keneral_demo.reduce.verify_base_reduce --run-cuda
+    .venv/bin/python -m kernel_demo.reduce.verify_base_reduce
+    .venv/bin/python -m kernel_demo.reduce.verify_base_reduce --run-cuda
 """
 
 import argparse

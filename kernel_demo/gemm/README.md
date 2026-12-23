@@ -24,7 +24,7 @@
 从新路径导入并构造 kernel：
 
 ```python
-from keneral_demo.gemm.ada_gemm_v2 import SM89_GEMM
+from kernel_demo.gemm.ada_gemm_v2 import SM89_GEMM
 
 kernel = SM89_GEMM(128, 128, 256)
 ```
@@ -45,19 +45,19 @@ module = tvm.tirx.build(kernel, target=target, pipeline="tirx")
 CPU 地址映射检查和 TIRx lowering，无需 GPU：
 
 ```sh
-.venv/bin/python keneral_demo/gemm/examples/ada_swizzle_ldmatrix_example.py
+.venv/bin/python kernel_demo/gemm/examples/ada_swizzle_ldmatrix_example.py
 ```
 
 在 SM89 上额外验证 GPU 寄存器快照：
 
 ```sh
-.venv/bin/python keneral_demo/gemm/examples/ada_swizzle_ldmatrix_example.py --run-cuda
+.venv/bin/python kernel_demo/gemm/examples/ada_swizzle_ldmatrix_example.py --run-cuda
 ```
 
 编译、运行 mbarrier 示例：
 
 ```sh
-nvcc -std=c++17 -O2 -arch=sm_89 keneral_demo/gemm/examples/mbarrier_sm8x.cu -o /tmp/mbarrier_sm8x
+nvcc -std=c++17 -O2 -arch=sm_89 kernel_demo/gemm/examples/mbarrier_sm8x.cu -o /tmp/mbarrier_sm8x
 /tmp/mbarrier_sm8x
 ```
 

@@ -4,7 +4,7 @@
 > **软件与工具栈**：CUDA `12.9`、Nsight Compute `2025.2.1.0`、TileLang（前端 `eb20310e`，走读源码 `src/transform/merge_shared_memory_allocations.cc`）、TVM `0.26`（`TIRx` 扩展 DSL）
 > **关联文件与产物**：
 > - TileLang 共享内存复用最小复现：[bug-1221.py](../../tilelang-demo/bug-1221.py)、[bug-1221.md](../../tilelang-demo/bug-1221.md)、[bug-1221-attn-min.py](../../tilelang-demo/bug-1221-attn-min.py)
-> - FlashAttention 实现对照：[attn_v6.py](./attn_v6.py)、[attn_v5.py](./attn_v5.py)、[attn_v5b.py](./attn_v5b.py)、[attn_v6_tilelang.py](./attn_v6_tilelang.py)、[attn_v6_持久化调度.py](./attn_v6_持久化调度.py)
+> - FlashAttention 实现对照：[attn_v7.py](./attn_v7.py)、[attn_v6.py](./attn_v6.py)、[attn_v5.py](./attn_v5.py)、[attn_v5b.py](./attn_v5b.py)、[attn_v6_tilelang.py](./attn_v6_tilelang.py)、[attn_v6_持久化调度.py](./attn_v6_持久化调度.py)
 > - 前序笔记：[note.md](./note.md)、[dsl_comparison_note.md](./dsl_comparison_note.md)
 > - 本次 Nsight Compute 实测报告：`tmp/attn_v6_ncu.ncu-rep`（40 passes 全量采集：`16384×16384×128` 下 `zigzag_132` 与 `zigzag_66` 同场对照）
 
@@ -79,7 +79,7 @@ TileLang 的 `tl.MergeSharedMemoryAllocations` Pass 没有建立控制流图（C
 ```bash
 sudo env HOME="$HOME" /usr/local/cuda/bin/ncu --set full --kernel-name kernel_kernel --launch-skip 1 --launch-count 2 -f -o tmp/attn_v6_ncu /home/kael/dev/scripts/run-tvm026.sh -c '
 import numpy as np, tvm
-from keneral_demo.flash_attention.attn_v6 import flash_attention_v6
+from kernel_demo.flash_attention.attn_v6 import flash_attention_v6
 M, N, D = 16384, 16384, 128
 target = tvm.target.Target({"kind": "cuda", "arch": "sm_89"}, host="llvm")
 mod132 = tvm.tirx.build(flash_attention_v6(M, N, D, schedule="zigzag_132"), target=target, pipeline="tirx")
@@ -132,3 +132,54 @@ mod66["kernel"](q, k, v, o);  dev.sync()
    多 Head 官方极限测试拥有数千个分块，全程维持近 `8.00 Warps/SM` 满双驻留；而单 Head `16384` 仅有 $256 = 132 \times 1 + 124$ 个块，第 2 轮有 **8 个 CTA 提前空轮退出**，导致 8 个 SM 在后半程退回单 CTA 驻留，实测平均活跃 Warp 降至 `6.89`（`86.1%`），与 `85.46%` 的实测 Tensor Core 利用率直接对应。
 4. **`<Br=128, Bc=64>` 分块与 $D = 256$ 流式读 `Q` 策略**：
    在 $D = 128$ 下，官方 `<128, 64>` 让单 CTA 内 8 个 Warp 共享同一份 `K, V` SMEM（相比同 SM 驻留 2 个独立 `64×32` CTA 各读一遍 `K, V` 减半了 L2 $\to$ SMEM 流量），且 $B_c = 64$ 将每拍 `QK -> row_max` 串行桥和 `acc_o *= alpha` 频率再砍半；在 $D = 256$ 下，官方关闭 `Is_Q_in_regs` 改从 `q_smem` 流式 `ldmatrix` 读 `Q`，消除了 `Q`（64 regs）+ `acc_o`（128 regs）同时常驻导致的 `255` 寄存器顶满与 `80B` Local Memory Spill。
+
+---
+
+## 五、 `attn_v7` 落地闭环：同条件（单 Head / 多 Head）实测对标与反超官方 FA2
+
+基于第四节 NCU 锁定的四笔账，在 [attn_v7.py](./attn_v7.py) 中落地了第七代 `TIRx` 实现，并补齐了与 PyTorch `F.scaled_dot_product_attention` 完全同构的四维多头入口 `flash_attention_v7_mha(B, H, M, N, D)`，确保在**完全相同输入形状与同一份张量**下进行严格同条件对标。
+
+### 1. `attn_v7` 的四项核心改动与三段分时 SMEM 复用
+
+1. **未缩放域 `row_max` + `fmaf` 融合 Online Softmax**：直接在原始 `HMMA` 累加器上归约行最大值，仅对标量 `m_new` 乘一次 `scale`，再用单条 `fmaf(S, scale, -m_new * scale)` 送入 `exp2`，省去每拍 16 条前置 `FMUL` 并缩短 `QK -> row_max` 串行桥。
+2. **因果对角线两段剥离（Loop Peeling）+ 双缓冲二拍静态展开**：将跨越对角线的最后 $B_r / B_c$ 拍剥离出主循环，使 99% 的左下历史块循环彻底零条件分支，并将 `s = 0 / 1` 双缓冲槽位静态展开硬化为立即数偏移。
+3. **三段分时 `T.SMEMPool` 复用解锁 `128×64`（8 Warps）**：序言 `q_smem`、主循环 `k_smem + v_smem`（`outer_stage=2` 双缓冲）与尾声 `O` 合并写回三段共享同一块 `base_offset = 0` 物理池：
+   - 在 `64×32`（4 Warps, $D=128$）下，单 CTA 峰值 SMEM 由不复用的 `16 + 32 + 16 = 64 KiB`（会卡死单驻留）压至 **`32 KiB`**，使 2 CTAs/SM（共 `64 KiB <= 100 KiB`）跑满 **8 active Warps/SM**（注：SM89 每 SM 拥有 `65,536` 个寄存器，`2 × 128 = 256` 线程即便顶满 `255` 寄存器也仅需 `65,280 <= 65,536`，经 `cuOccupancyMaxActiveBlocksPerMultiprocessor` 验证严格保持 2 CTAs/SM 双驻留不掉挡）；
+   - 在 `128×64`（8 Warps, $M \ge 8192, D=128$）下，单 CTA 峰值 SMEM 由不复用的 `32 + 64 + 32 = 128 KiB > 99 KiB`（无法启动）压至 **`64 KiB <= 99 KiB`**，实现 1 CTA/SM 满 **8 active Warps/SM** 合租同一份 `64 KiB` `(K, V)` 双缓冲。
+4. **多头同构支持与 Head-major LPT 倒序派块**：针对多头总块数充足的场景（`lpt_grid`），将 `bx` 映射为 `bh = bx // num_blocks`、`block = num_blocks - 1 - (bx % num_blocks)`，优先派发单 Head 底边重块并让全卡同一时刻仅集中驻留 $1 \sim 2$ 个 Head。
+
+### 2. 严格同条件实测结果（全部通过 FP16 逐元素校验，`max_err` 为 `1 ~ 2` ULP）
+
+复现命令：`/home/kael/dev/scripts/run-tvm026.sh -m kernel_demo.flash_attention.attn_v7`
+
+#### （1）同条件多 Head 对决（$B=1, H=16$，同一份 `(1, 16, M, D)` FP16 张量）
+
+| Shape `(B=1, H=16)` | `v7_mha` (`64×32` 固定) | `v7_mha` (`auto`) | PyTorch 官方 FA2 (`H=16`) | `v7(auto)` / 官方 | `max_err` |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `(1024, 1024, 128)` | `0.077 ms` (`55.66 TF`) | `0.077 ms` (`55.78 TF`) | `0.082 ms` (`52.35 TF`) | **`106.5%`** | `0.0004883` |
+| `(2048, 2048, 128)` | `0.247 ms` (`69.69 TF`) | `0.248 ms` (`69.27 TF`) | `0.252 ms` (`68.14 TF`) | **`101.7%`** | `0.0004883` |
+| `(4096, 4096, 128)` | `0.879 ms` (`78.20 TF`) | `0.885 ms` (`77.64 TF`) | `0.884 ms` (`77.72 TF`) | **`99.9%`** | `0.0009766` |
+| `(8192, 8192, 128)` | `3.327 ms` (`82.62 TF`) | **`3.096 ms` (`88.77 TF`)** | `3.323 ms` (`82.73 TF`) | **`107.3%`** | `0.0004883` |
+| `(16384, 16384, 128)` | `12.950 ms` (`84.91 TF`) | **`12.176 ms` (`90.30 TF`)** | `12.776 ms` (`86.06 TF`) | **`104.9%`** | `0.0004883` |
+| `(4096, 4096, 256)` | `1.851 ms` (`74.25 TF`) | `1.844 ms` (`74.53 TF`) | `1.798 ms` (`76.43 TF`) | **`97.5%`** | `0.0009766` |
+| `(8192, 8192, 256)` | `7.222 ms` (`76.12 TF`) | `7.218 ms` (`76.17 TF`) | `6.771 ms` (`81.19 TF`) | **`93.8%`** | `0.0004883` |
+
+#### （2）同条件单 Head 对决（$B=1, H=1$，完全相同输入规模）
+
+| Shape `(B=1, H=1)` | `TIRx v6` (`auto`) | `TIRx v7` (`auto`) | PyTorch 官方 FA2 (`H=1`) | `v7` / 官方 |
+| :--- | :---: | :---: | :---: | :---: |
+| `(1024, 1024, 128)` | `35.0 us` (`7.67 TF`) | `31.4 us` (`8.54 TF`) | `22.6 us` (`11.86 TF`) | `72.0%` *(官方切 Split-KV)* |
+| `(2048, 2048, 128)` | `67.6 us` (`15.89 TF`) | `59.8 us` (`17.96 TF`) | `36.6 us` (`29.37 TF`) | `61.1%` *(官方切 Split-KV)* |
+| `(4096, 4096, 128)` | `131.9 us` (`32.57 TF`) | `118.0 us` (`36.41 TF`) | `104.8 us` (`40.96 TF`) | `88.9%` *(官方切 Split-KV)* |
+| `(8192, 8192, 128)` | `242.8 us` (`70.76 TF`) | **`222.4 us` (`77.26 TF`)** | `341.4 us` (`50.32 TF`) | **`153.5%`** |
+| `(16384, 16384, 128)` | `854.3 us` (`80.44 TF`) | **`765.6 us` (`89.76 TF`)** | `1059.0 us` (`64.89 TF`) | **`138.3%`** |
+| `(4096, 4096, 256)` | `235.3 us` (`36.50 TF`) | `238.4 us` (`36.03 TF`) | `181.9 us` (`47.23 TF`) | `76.3%` *(官方切 Split-KV)* |
+| `(8192, 8192, 256)` | `463.2 us` (`74.17 TF`) | **`461.5 us` (`74.45 TF`)** | `622.9 us` (`55.16 TF`) | **`135.0%`** |
+
+### 3. 核心结论汇总
+
+1. **即便不改 `64×32` 分块，同条件多头下也已追平官方 FA2**：在 $H=16, D=128$ 下，固定 `64×32` 在 `1K / 2K` 反超官方，在 `4K / 8K / 16K` 达到 `78.20 / 82.62 / 84.91 TF`（与官方差距 `< 1.4%`）。
+2. **`auto` 切 `128×64` 在真实 `256 MiB` 多头显存负载下反超官方 FA2（`90.30 vs 86.06 TF`）**：
+   - **L2 局部性闭环**：$(1, 16, 16384, 128)$ 四张量共 `256 MiB` 远超 `48 MiB` L2，但 Head-major LPT 派块让 66 个 SM 同一时刻仅活跃处理 $1 \sim 2$ 个 Head（单 Head `K, V` 仅 `8 MiB << 48 MiB` L2），每个 Head 从 DRAM 读入一次即在 L2 内被 128 个 CTA 完全复用，同时 `2048` 个总块消除了单头时的 Wave 尾波；
+   - **SM89 微架构流水线优势**：`torch.profiler` 确认 PyTorch 2.6 在 SM89（`99 KiB` SMEM 上限）上退化至 `Flash_fwd_kernel_traits<128, 64, 64, 4, false, false>`（`Is_Q_in_regs=false` 每步重读 `sQ` + 单级 K/V 腰部同步 + 同 SM 两个独立 4-Warp CTA 各自读一遍 L2），而 `v7_mha` 借助 `SMEMPool` 三段复用同时保住了 `Q` 常驻寄存器、`outer_stage=2` 零腰部排空、以及 8 Warps 合租一份 `K, V` 减半 L2 读取与循环步数。
+3. **$D = 256$ 的寄存器天花板权衡**：在 $D = 256$ 下 `Q`（64 regs）+ `O`（128 regs）同时常驻寄存器顶满 `255` 寄存器上限，无法展开二级内层预取，达到官方流式读 `Q` 方案的 `93.8% ~ 97.5%`。

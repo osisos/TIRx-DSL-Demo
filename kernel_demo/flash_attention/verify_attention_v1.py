@@ -1,9 +1,9 @@
 """验证 flash_attention_v1：单 head、FP16 输入/输出、包含对角线的 causal mask。
 
 仓库根目录运行：
-    .venv/bin/python -m keneral_demo.flash_attention.verify_attention_v1 --reference-only
-    .venv/bin/python -m keneral_demo.flash_attention.verify_attention_v1
-    .venv/bin/python -m keneral_demo.flash_attention.verify_attention_v1 --run-cuda
+    .venv/bin/python -m kernel_demo.flash_attention.verify_attention_v1 --reference-only
+    .venv/bin/python -m kernel_demo.flash_attention.verify_attention_v1
+    .venv/bin/python -m kernel_demo.flash_attention.verify_attention_v1 --run-cuda
 
 默认验证参考实现并检查 CUDA 代码生成；--run-cuda 才执行 GPU 数值对比。
 加 --long 覆盖超过 BLOCK_CNT 个 CTA 的 Q 块调度。无需 PyTorch / pytest。

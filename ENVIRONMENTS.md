@@ -37,12 +37,12 @@ bash ~/dev/scripts/build-tilelang.sh
 此环境的 `tvm` 来自 `~/dev/src/tilelang/3rdparty/tvm/python`。
 它支持基础 `tvm.tirx` 编译。本仓库旧示例使用更完整的 TVM 0.26 扩展 DSL，
 因此另配了兼容依赖包，放在 `~/dev/compat/tvm026/site-packages`，不创建第三个 Conda/venv 环境。
-运行 `keneral_demo/` 下的脚本或 `-m keneral_demo.*` 时，现有两个 Python 环境会自动选择该兼容配置。
+运行 `kernel_demo/` 下的脚本或 `-m kernel_demo.*` 时，现有两个 Python 环境会自动选择该兼容配置。
 兼容配置使用独立的 TVM-FFI 0.1.13.post3 和 CUDA 13 运行库，与默认 TileLang 的依赖分进程使用。
 其原有归约示例已通过 GPU 数值验证。交互式运行或从别处导入旧示例时使用：
 
 ```bash
-~/dev/scripts/run-tvm026.sh -m keneral_demo.reduce.verify_reduce_1000x1000 --run-cuda
+~/dev/scripts/run-tvm026.sh -m kernel_demo.reduce.verify_reduce_1000x1000 --run-cuda
 # 进入旧版 TVM / TIRx 的交互式 Python
 ~/dev/scripts/run-tvm026.sh
 ```
@@ -91,7 +91,7 @@ Conda `base`、系统 Python 和 `sgl-env` 保留。
 
 ## 编辑器与类型提示
 
-`pyrightconfig.json` 为 `keneral_demo/` 和 TileLang 代码分别设置对应的源码与 Torch 路径。
+`pyrightconfig.json` 为 `kernel_demo/` 和 TileLang 代码分别设置对应的源码与 Torch 路径。
 `typings/` 保存动态 DSL 接口的类型声明；`~/dev/scripts/configure-editor-stubs.py`
 将这些声明叠加在匹配的源码树上，生成 `~/dev/compat/editor-stubs/`，供 Pylance 使用。
 没有全局关闭缺失导入或属性错误检查。
