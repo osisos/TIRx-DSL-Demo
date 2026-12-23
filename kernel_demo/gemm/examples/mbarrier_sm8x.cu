@@ -1,7 +1,7 @@
 // CUDA 11.8+ examples, run from the repository root:
-//   nvcc -std=c++17 -O2 -arch=sm_80 keneral_demo/gemm/examples/mbarrier_sm8x.cu -o /tmp/mbarrier_sm8x
-//   nvcc -std=c++17 -O2 -arch=sm_86 keneral_demo/gemm/examples/mbarrier_sm8x.cu -o /tmp/mbarrier_sm8x
-//   nvcc -std=c++17 -O2 -arch=sm_89 keneral_demo/gemm/examples/mbarrier_sm8x.cu -o /tmp/mbarrier_sm8x
+//   nvcc -std=c++17 -O2 -arch=sm_80 kernel_demo/gemm/examples/mbarrier_sm8x.cu -o /tmp/mbarrier_sm8x
+//   nvcc -std=c++17 -O2 -arch=sm_86 kernel_demo/gemm/examples/mbarrier_sm8x.cu -o /tmp/mbarrier_sm8x
+//   nvcc -std=c++17 -O2 -arch=sm_89 kernel_demo/gemm/examples/mbarrier_sm8x.cu -o /tmp/mbarrier_sm8x
 // Run: /tmp/mbarrier_sm8x
 // One CTA; each thread copies 16 bytes per round. No partial tiles.
 

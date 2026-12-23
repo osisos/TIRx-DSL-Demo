@@ -18,7 +18,7 @@
 
 在动手下结论前，我们先排除了两处极易污染结论的**测量陷阱**：
 
-1. **环境路由隔离**：本仓库 `.pth` 钩子（`_gpu_source_paths.py`）检测到脚本路径含 `keneral_demo/` 时默认切换至 `tvm026` 兼容层，直接运行 `attn_tilelang.py` 会因混链旧版 TVM 报 `_ZTIN3tvm7codegen8CodeGenCE` 未定义符号；因此运行 `TileLang` 必须显式指定 `GPU_DEV_PROFILE=tilelang`，运行 `attn_v6` 指定 `GPU_DEV_PROFILE=tvm026`，而 `attn_triton.py` 仅依赖 PyTorch + Triton，独立于 TVM 运行时。
+1. **环境路由隔离**：本仓库 `.pth` 钩子（`_gpu_source_paths.py`）检测到脚本路径含 `kernel_demo/` 时默认切换至 `tvm026` 兼容层，直接运行 `attn_tilelang.py` 会因混链旧版 TVM 报 `_ZTIN3tvm7codegen8CodeGenCE` 未定义符号；因此运行 `TileLang` 必须显式指定 `GPU_DEV_PROFILE=tilelang`，运行 `attn_v6` 指定 `GPU_DEV_PROFILE=tvm026`，而 `attn_triton.py` 仅依赖 PyTorch + Triton，独立于 TVM 运行时。
 2. **计时口径对称化（消除 ~7% 虚假损耗）**：
    - `attn_tilelang.py` 默认使用 `@tilelang.jit(out_idx=[3])` 搭配 `profiler.do_bench()`：每次计时调用内部都会执行一次 `torch.empty((M, D))` 输出内存分配，且每次运行前刷空 `256 MiB` L2 缓冲区并取均值（在 `8192×8192×128` 上测出 `357.3 μs / 48.08 TFLOPS`）；
    - 而 `attn_v6` 的历史基准采用**预分配输出张量 + L2 热态（10 次连发 CUDA Event 取多轮中位数）**。对于 `8192×128`，`Q, K, V, O` 四张量合计仅 `8 MiB`，完全常驻于 RTX 4070 Ti SUPER 的 `48 MiB` L2 Cache 中；
