@@ -7,8 +7,8 @@ acc_o, then T.copy acc_o -> O_shared -> O) across three schedules:
   3. persistent_tail_if   : outer `for turn` + `if idx < N` (v6 持久化) -> 1024 B (reuse lost!)
 
 Usage:
-    python tilelang-demo/bug-1221-attn-min.py --ir
-    python tilelang-demo/bug-1221-attn-min.py
+    python tilelang-demo/repros/shared_memory/bug-1221-attn-min.py --ir
+    python tilelang-demo/repros/shared_memory/bug-1221-attn-min.py
 """
 
 import enum

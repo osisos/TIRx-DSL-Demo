@@ -3,7 +3,7 @@
 > **实验硬件**：NVIDIA GeForce RTX 4070 Ti SUPER（66 SMs，Ada Lovelace `sm_89` / `AD103`，每 SM `65,536` 个 32-bit 寄存器，单 SM 共享内存上限 `100 KiB` / 单 CTA 可用动态共享内存上限 `99 KiB` = `101,376 B`；FP16 Tensor Core + FP16 累加峰值 `~176.4 TFLOPS`，**FP32 累加物理上限减半为 `~88.2 TFLOPS`**）
 > **软件与工具栈**：CUDA `12.9`、Nsight Compute `2025.2.1.0`、TileLang（前端 `eb20310e`，走读源码 `src/transform/merge_shared_memory_allocations.cc`）、TVM `0.26`（`TIRx` 扩展 DSL）
 > **关联文件与产物**：
-> - TileLang 共享内存复用最小复现：[bug-1221.py](../../tilelang-demo/bug-1221.py)、[bug-1221.md](../../tilelang-demo/bug-1221.md)、[bug-1221-attn-min.py](../../tilelang-demo/bug-1221-attn-min.py)
+> - TileLang 共享内存复用最小复现：[bug-1221.py](../../tilelang-demo/repros/shared_memory/bug-1221.py)、[bug-1221.md](../../tilelang-demo/repros/shared_memory/bug-1221.md)、[bug-1221-attn-min.py](../../tilelang-demo/repros/shared_memory/bug-1221-attn-min.py)
 > - FlashAttention 实现对照：[attn_v7.py](./attn_v7.py)、[attn_v6.py](./attn_v6.py)、[attn_v5.py](./attn_v5.py)、[attn_v5b.py](./attn_v5b.py)、[attn_v6_tilelang.py](./attn_v6_tilelang.py)、[attn_v6_持久化调度.py](./attn_v6_持久化调度.py)
 > - 前序笔记：[note.md](./note.md)、[dsl_comparison_note.md](./dsl_comparison_note.md)
 > - 本次 Nsight Compute 实测报告：`tmp/attn_v6_ncu.ncu-rep`（40 passes 全量采集：`16384×16384×128` 下 `zigzag_132` 与 `zigzag_66` 同场对照）
@@ -22,7 +22,7 @@ TileLang 的 `tl.MergeSharedMemoryAllocations` Pass 没有建立控制流图（C
 
 ### 2. 实验矩阵与现场对照
 
-综合 [bug-1221.py](../../tilelang-demo/bug-1221.py)（1 CTA、1 线程、2 轮串行循环，各 `16 B` 的 `Q` 与 `O`）、[bug-1221-attn-min.py](../../tilelang-demo/bug-1221-attn-min.py) 以及持久化 FlashAttention（[lower_trace](./lower_trace) 下 `8192 / 16384` 的 `default` vs `aggressive` 追踪报告），完整表现汇总如下：
+综合 [bug-1221.py](../../tilelang-demo/repros/shared_memory/bug-1221.py)（1 CTA、1 线程、2 轮串行循环，各 `16 B` 的 `Q` 与 `O`）、[bug-1221-attn-min.py](../../tilelang-demo/repros/shared_memory/bug-1221-attn-min.py) 以及持久化 FlashAttention（[lower_trace](./lower_trace) 下 `8192 / 16384` 的 `default` vs `aggressive` 追踪报告），完整表现汇总如下：
 
 | 场景 / 模式 | `Q` 的写入方式与真实回边活跃性 | 默认 (`aggressive=False`) `Q / O` 偏移 | 激进 (`aggressive=True`) `Q / O` 偏移 | 实测结论 |
 | :--- | :--- | :---: | :---: | :--- |
@@ -38,7 +38,7 @@ TileLang 的 `tl.MergeSharedMemoryAllocations` Pass 没有建立控制流图（C
 
 ### 4. 真实的静默算错 Bug（激进模式 `aggressive=True`）
 
-- **单线程最小故障过程（实测事实）**：在 [bug-1221.py](../../tilelang-demo/bug-1221.py) 的 `first` 模式下，输入 `X = [7, 9]`，第 $t = 0$ 轮满足 `if t == 0` 写入 `Q[0] = 7` 并读出 `Y[0, 0] = 7`，随后写 `O[0] = 107`。因激进模式将 `Q` 与 `O` 合并到同一字节偏移 `0`，`O[0] = 107` 直接覆盖了 `Q[0]`；第 $t = 1$ 轮跳过初始化，从 `Q[0]` 错误读回 `107`，输出由 `[[7, 107], [7, 109]]` 变为 `[[7, 107], [107, 109]]`。
+- **单线程最小故障过程（实测事实）**：在 [bug-1221.py](../../tilelang-demo/repros/shared_memory/bug-1221.py) 的 `first` 模式下，输入 `X = [7, 9]`，第 $t = 0$ 轮满足 `if t == 0` 写入 `Q[0] = 7` 并读出 `Y[0, 0] = 7`，随后写 `O[0] = 107`。因激进模式将 `Q` 与 `O` 合并到同一字节偏移 `0`，`O[0] = 107` 直接覆盖了 `Q[0]`；第 $t = 1$ 轮跳过初始化，从 `Q[0]` 错误读回 `107`，输出由 `[[7, 107], [7, 109]]` 变为 `[[7, 107], [107, 109]]`。
 - **源码精确漏判位置（`merge_shared_memory_allocations.cc` 走读结论）**：
   1. **只记 `touched`，不区分无条件全量写与条件写/部分写/读取**：激进模式下所有读写直接记在叶节点语句 `scope_[scope_.size() - 1].touched` 上（第 174、213、234 行），随后 `LivenessAnalysis`（第 1085~1114 行）仅在一维语句序列上正扫取首个 `touched` 为 `GEN`、倒扫取末个 `touched` 为 `KILL`。
   2. **`kill_level > gen_level` 补丁在循环内条件初始化上完全失明**：第 1185~1255 行的 `Reorder kill points` 仅在 `kill_level > gen_level` 时才将 `KILL` 推迟到外层作用域末尾。`before` 模式因 `Q[0] = X[0]` 在循环外（`gen_level = 0`）、读取在循环内（`kill_level = 1 > 0`），侥幸触发补丁保住了隔离；而 `first` 模式中 `if t == 0: Q[0] = X[0]` 位于 `for t` 内部（且 `IfThenElseNode` 在第 267 行不递增 `scope_level_`），导致 `Q` 的 `GEN` 与 `KILL` 均处于 `level = 1`（`kill_level == gen_level`），补丁完全不触发。在一维文本顺序上 `Q` 的末次读取早于 `O` 的首次写入（`Q.end <= O.start`），`LinearScanPack` 遂将 `Q` 提前回收并同址分配给 `O`。

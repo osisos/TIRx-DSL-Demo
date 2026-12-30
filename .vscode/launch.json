@@ -54,7 +54,7 @@
       "program": "${workspaceFolder}/.venv/tilelang/bin/python",
       "args": [
         "${workspaceFolder}/.vscode/tilelang_mixed_debug.py",
-        "${workspaceFolder}/tilelang-demo/bug-1205.py"
+        "${workspaceFolder}/tilelang-demo/repros/fragment_reduce/bug-1205.py"
       ],
       "cwd": "${workspaceFolder}",
       "env": { "TILELANG_DISABLE_CACHE": "1" },
@@ -84,7 +84,7 @@
       "request": "launch",
       "program": "/home/kael/miniconda3/envs/tilelang/bin/python",
       "args": [
-        "${workspaceFolder}/tilelang-demo/bug-1205.py"
+        "${workspaceFolder}/tilelang-demo/repros/fragment_reduce/bug-1205.py"
       ],
       "stopAtEntry": false,
       "cwd": "${workspaceFolder}",
@@ -139,7 +139,7 @@
       "request": "launch",
       "program": "/home/kael/miniconda3/envs/tilelang/bin/python",
       "args": [
-        "${workspaceFolder}/tilelang-demo/bug-4056.py"
+        "${workspaceFolder}/tilelang-demo/repros/layout_4056/bug-4056.py"
       ],
       "stopAtEntry": false,
       "cwd": "${workspaceFolder}",

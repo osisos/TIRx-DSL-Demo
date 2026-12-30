@@ -3,7 +3,7 @@ import tilelang.language as T
 import torch
 
 
-@tilelang.jit(out_idx=[2])
+@tilelang.jit(out_idx=[2], execution_backend="nvrtc")
 def vector_add(n=1024, block=128):
     @T.prim_func
     def main(

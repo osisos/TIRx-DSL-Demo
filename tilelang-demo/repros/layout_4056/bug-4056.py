@@ -1,7 +1,7 @@
 """复现 https://github.com/tile-ai/tilelang/issues/4056 的布局推导错误。
 
 运行（仓库根目录，tilelang 环境）：
-    python tilelang-demo/bug-4056.py
+    python tilelang-demo/repros/layout_4056/bug-4056.py
 
 GEMM 累加器 + 独立输入的逐行和，受影响版本报错：
     InternalError: Check failed: (has_best) is false: no available layout found
@@ -58,7 +58,7 @@ def make_kernel():
 if __name__ == "__main__":
     lower_trace.enable(
         mode="both",
-        trace_dir=str(Path(__file__).resolve().parents[1] / "tmp" / "lower_trace"),
+        trace_dir=str(Path(__file__).resolve().parents[3] / "tmp" / "lower_trace"),
     )
     with Target({"kind": "cuda", "arch": "sm_89"}) as target:
         tilelang.lower(

@@ -1,6 +1,6 @@
 # Generated sources have no entries in the compiler's CMake compilation database.
 If:
-  PathMatch: tilelang-demo/trace_output/.*\.(c|cpp|cu)
+  PathMatch: tilelang-demo/(examples|repros/[^/]+)/trace/.*\.(c|cpp|cu)
 CompileFlags:
   CompilationDatabase: None
   Add:
@@ -9,7 +9,7 @@ CompileFlags:
     - -I/home/kael/dev/src/tilelang/3rdparty/tvm/3rdparty/tvm-ffi/3rdparty/dlpack/include
 ---
 If:
-  PathMatch: tilelang-demo/trace_output/(.*/)?(device_kernel\.cu|codegen_device\.cpp)
+  PathMatch: tilelang-demo/(examples|repros/[^/]+)/trace/(.*/)?(device_kernel\.cu|codegen_device\.cpp)
 CompileFlags:
   Add:
     - -xcuda

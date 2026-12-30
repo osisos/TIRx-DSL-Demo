@@ -7,7 +7,7 @@
   跳过重排写回导致同一线程内的寄存器槽位发生错位。
 
 运行：
-  /home/kael/miniconda3/envs/tilelang/bin/python tilelang-demo/repro-reduce-reg-order.py
+  /home/kael/miniconda3/envs/tilelang/bin/python tilelang-demo/repros/fragment_reduce/repro-reduce-reg-order.py
 """
 
 import tilelang

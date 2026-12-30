@@ -15,7 +15,7 @@
 
 ```bash
 conda activate tilelang
-python tilelang-demo/test.py
+python tilelang-demo/examples/vector_add.py
 python ~/dev/scripts/smoke-tilelang-tirx.py
 ```
 
@@ -102,9 +102,9 @@ VS Code 的 F5 配置分别提供 TileLang、旧 TVM 0.26 和最新独立 TIRx �
 
 ## 编译追踪与 C++ 调试
 
-`tilelang-demo/bug-4056.py`、`tilelang-demo/tilelang_gemm.py` 和 VS Code 的
+`tilelang-demo/repros/layout_4056/bug-4056.py`、`tilelang-demo/examples/tilelang_gemm.py` 和 VS Code 的
 Pass 追踪配置统一将运行产物写入 `tmp/lower_trace/`，该目录不提交到 Git。
-`tilelang-demo/trace_output/` 中已提交的报告保留为参考快照。
+历史报告分别保存在 [GEMM](tilelang-demo/examples/trace/tilelang_gemm/report.html) 和 [布局推导 #4056](tilelang-demo/repros/layout_4056/trace/report.html) 对应的目录中。
 
 使用 C++ 调试配置时，`.vscode/tvm_gdb.py` 自动提供 `-exec ptvm <表达式>`
 （打印 IR）、`-exec ptree <表达式>`（展开节点树），以及 Variables / Watch

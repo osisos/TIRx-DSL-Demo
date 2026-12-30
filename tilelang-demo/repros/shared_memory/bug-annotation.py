@@ -2,8 +2,8 @@
 
 运行（在仓库根目录）：
     conda activate tilelang
-    python tilelang-demo/bug-annotation.py --baseline  # 默认布局，校验正确性
-    python tilelang-demo/bug-annotation.py             # 自定义布局，复现问题
+    python tilelang-demo/repros/shared_memory/bug-annotation.py --baseline  # 默认布局，校验正确性
+    python tilelang-demo/repros/shared_memory/bug-annotation.py             # 自定义布局，复现问题
 
 两个模式请分别启动进程；CUDA misaligned address 后不能继续复用该进程。
 """

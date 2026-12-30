@@ -1,7 +1,7 @@
 """bug-4056.py 的 Triton 对照：Out = A @ B + sum(H, axis=1)[:, None]。
 
-    python tilelang-demo/bug-4056-triton.py
-    python tilelang-demo/bug-4056-triton.py --run
+    python tilelang-demo/repros/layout_4056/bug-4056-triton.py
+    python tilelang-demo/repros/layout_4056/bug-4056-triton.py --run
 
 默认离线编译到 sm_89，导出 TTIR、TTGIR、LLVM IR 和 PTX；不分配 GPU 张量。
 与 TileLang 原例仅 lowering 不同，这里完成编译（含 ptxas，不需要 NVCC）。
@@ -81,7 +81,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--output-dir",
         type=Path,
-        default=Path(__file__).resolve().parents[1] / "tmp" / "triton-4056",
+        default=Path(__file__).resolve().parents[3] / "tmp" / "triton-4056",
     )
     args = parser.parse_args()
     compile_and_dump(args.output_dir)

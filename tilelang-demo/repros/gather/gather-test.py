@@ -1,6 +1,6 @@
 """Issue #8706 的原版 kernel 与一维索引加载版本对照。
 
-运行：conda activate triton && python tilelang-demo/gather-test.py
+运行：conda activate triton && python tilelang-demo/repros/gather/gather-test.py
 IR 默认保存到 tmp/gather-8706，可搜索 ttg.convert_layout 并查看其所在循环。
 来源：https://github.com/triton-lang/triton/issues/8706
 原文的近 5x 加速来自 Ascend 上修改编译器后的实验，本脚本不修改编译器。

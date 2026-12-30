@@ -4,12 +4,12 @@ Cache is unconditionally disabled (both disk and in-memory) so every run enters
 TileLang C++ lowering (`tl.MergeSharedMemoryAllocations`) once per selected case.
 
 Examples:
-    python tilelang-demo/bug-1221.py                          # uses DEFAULT_MODE / DEFAULT_MERGE below (F5 friendly)
-    python tilelang-demo/bug-1221.py -m each --default        # missed reuse: 32 B (Q=16, O=0) instead of 16 B
-    python tilelang-demo/bug-1221.py -m before --aggressive   # control case: 32 B (Q=0, O=16), passes
-    python tilelang-demo/bug-1221.py -m first --aggressive    # correctness bug: 16 B (Q=0, O=0), clobbers Q[0]
-    python tilelang-demo/bug-1221.py -m all -g both           # run full 3x2 matrix
-    python tilelang-demo/bug-1221.py -m first --aggressive --ir
+    python tilelang-demo/repros/shared_memory/bug-1221.py                          # uses DEFAULT_MODE / DEFAULT_MERGE below (F5 friendly)
+    python tilelang-demo/repros/shared_memory/bug-1221.py -m each --default        # missed reuse: 32 B (Q=16, O=0) instead of 16 B
+    python tilelang-demo/repros/shared_memory/bug-1221.py -m before --aggressive   # control case: 32 B (Q=0, O=16), passes
+    python tilelang-demo/repros/shared_memory/bug-1221.py -m first --aggressive    # correctness bug: 16 B (Q=0, O=0), clobbers Q[0]
+    python tilelang-demo/repros/shared_memory/bug-1221.py -m all -g both           # run full 3x2 matrix
+    python tilelang-demo/repros/shared_memory/bug-1221.py -m first --aggressive --ir
 """
 
 import argparse

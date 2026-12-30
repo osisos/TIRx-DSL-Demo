@@ -51,7 +51,7 @@ def bug_mma_kernel(out: T.Tensor((16, 16), "float32")):
 
 
 if __name__ == "__main__":
-    trace_dir = Path(__file__).resolve().parents[1] / "tmp" / "lower_trace" / "cuda"
+    trace_dir = Path(__file__).resolve().parents[3] / "tmp" / "lower_trace" / "cuda"
     lower_trace.enable(mode="html", trace_dir=str(trace_dir))
     with Target({"kind": "cuda", "arch": "sm_89"}) as target:
         artifact = tilelang.lower(

@@ -4,5 +4,10 @@ __pycache__/
 .DS_Store
 tmp/
 
-# Keep committed trace snapshots, but exclude new debugging runs.
-tilelang-demo/trace_output/**/.run_records/
+# Keep archived trace runs available when moving snapshots. Ignore new runs.
+tilelang-demo/**/trace/**/.run_records/*/
+!tilelang-demo/examples/trace/tilelang_gemm/.run_records/run_20261109_233828_398154_750085_dca109d2/
+!tilelang-demo/examples/trace/tilelang_gemm/.run_records/run_20261109_233929_580696_750324_dfb2d89b/
+!tilelang-demo/examples/trace/tilelang_gemm/.run_records/run_20261109_234031_649979_750624_2df63298/
+!tilelang-demo/examples/trace/tilelang_gemm/.run_records/run_20261109_235257_016910_758641_fd56a36e/
+!tilelang-demo/repros/layout_4056/trace/.run_records/run_20261116_234524_876997_2093864_98c47cfe/
