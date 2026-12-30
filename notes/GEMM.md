@@ -10,7 +10,7 @@ Layout A: tile -> reg
 Alayout = (2, 8, 4, 2) : (2@reg, 4@laneid, 1@laneid, 1@reg)
 ```
 
-Layout B: element(x, y) -> tile 
+Layout B: element(x, y) -> tile
 
 ```python
 shape  = (128, 128)
@@ -20,7 +20,7 @@ Blayout = (8, 16, 16, 8) : (1@m_tile, 0, 1@n_tile, 0)
 Layout C: element(m_tile, n_tile) -> warp id
 
 ```python
-CLaytout = (8@m_tile, 4@n_tile, 4@n_tile): (0, 0, 1@warp_id) 
+CLaytout = (8@m_tile, 4@n_tile, 4@n_tile): (0, 0, 1@warp_id)
 ```
 
 
